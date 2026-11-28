@@ -212,6 +212,23 @@ test("a kept file's .br from another brotli: the deployed one is kept, if it unp
     assert.deepEqual(sums("k94other"), sums("k94"));
 });
 
+test("a room font the page names (rooms/<name>.<hash>.woff2, the room window's Classic text) is copied and checked like a picture", () => {
+    const FONT = Buffer.from("wOF2 a pixel font for 12 px");
+    const FONT_NAME = `rooms/zone-room-pixel-12-400.${sha(FONT).slice(0, 8)}.woff2`;
+    const dir = at("pages", "font");
+    const withFont = pageDir(dir, PAGE.replace("</style>", `@font-face { font-family: Z; src: url(${FONT_NAME}) format('woff2'); }</style>`));
+    write(path.join(dir, FONT_NAME), FONT);
+    const r = build(at("kfont"), ["--label", "cloudflare-font"], { page: withFont });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(fs.readFileSync(at("kfont", "public", FONT_NAME)), FONT);
+    assert.ok(JSON.parse(fs.readFileSync(at("kfont", "public", "kit-files.json"), "utf8")).kits[0].files.includes(FONT_NAME));
+    // A font whose content doesn't match its name is refused, as a picture is.
+    write(path.join(dir, FONT_NAME), Buffer.from("another font"));
+    const bad = build(at("kfontbad"), ["--label", "cloudflare-font"], { page: withFont });
+    assert.equal(bad.code, 1);
+    assert.match(bad.err, /zone-room-pixel-12-400\.[0-9a-f]{8}\.woff2: its content's SHA-256 doesn't start with/);
+});
+
 // Each refusal: exit 1, the reason, and nothing written. o is the options
 // for build() (made when the test runs, after kit 93 is), or args gives the
 // whole command line.

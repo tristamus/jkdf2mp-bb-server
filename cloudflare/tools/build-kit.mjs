@@ -13,7 +13,7 @@
 // build's openjkdf2.js and openjkdf2.wasm (the tool tells the two kinds of
 // engine apart, but not a script and a wasm from two builds of one kind).
 // --page is packaging/wasm/index.html; its folder also gives unzip.js,
-// move-out.html and the room pictures the page names
+// move-out.html and the room pictures (and fonts) the page names
 // (rooms/<key>.<8 hex>.<ext>). --prev is the public/ of the kit deployed
 // before this one (it says which kits' files it kept, in kit-files.json; a
 // kit from before this script, cloudflare-92, is read by its fixed names).
@@ -138,8 +138,9 @@ function findTable(html, where) {
 }
 const tableFiles = t => [t.asyncify.js, t.asyncify.wasm, t.jspi.js, t.jspi.wasm, t.unzip];
 
-// The room pictures a page names (rooms/<key>.<8 hex of SHA-256>.<ext>).
-const roomsIn = html => [...new Set(html.match(/\brooms\/[A-Za-z0-9_-]+\.[0-9a-f]{8}\.(?:webp|jpg|png|avif)\b/g) || [])].sort();
+// The room pictures a page names (rooms/<key>.<8 hex of SHA-256>.<ext>), and
+// the room window's Classic fonts beside them (.woff2, fetched only in Classic).
+const roomsIn = html => [...new Set(html.match(/\brooms\/[A-Za-z0-9_-]+\.[0-9a-f]{8}\.(?:webp|jpg|png|avif|woff2)\b/g) || [])].sort();
 
 // A kept file's path, as kit-files.json gives it.
 function keptPath(f, where) {
@@ -437,7 +438,7 @@ function checkKit(kit) {
             if (/\.br$/i.test(f))
                 problems.push(`${f}: a .br outside e/`);
             // Kept a year (_headers), so named by their content too.
-            const room = /^rooms\/[A-Za-z0-9_-]+\.([0-9a-f]{8})\.(?:webp|jpg|png|avif)$/.exec(f);
+            const room = /^rooms\/[A-Za-z0-9_-]+\.([0-9a-f]{8})\.(?:webp|jpg|png|avif|woff2)$/.exec(f);
             if (f.startsWith("rooms/") && !room)
                 problems.push(`${f}: under rooms/ but not named by its content`);
             else if (room && sha256(read(path.join(pub, f))).slice(0, 8) !== room[1])
