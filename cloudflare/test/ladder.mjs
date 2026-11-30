@@ -25,7 +25,8 @@ export async function resolve(specifier, context, next) {
 }`));
 const { FakeStorage, FakeCtx } = await import("./cfstub.mjs");
 const { Lobby, default: worker } = await import("../src/lobby.js");
-const { cleanReport, COOP_LEVELS, COOP_MODS, coopLevel, gobNames, discordMessage, hashKey, joinableName, MAX_REPORT_B64 } = await import("../src/ladder.js");
+const { botName, cleanReport, COOP_LEVELS, COOP_MODS, coopLevel, gobNames, discordMessage, hashKey, joinableName, MAX_REPORT_B64, redoBots,
+        tally } = await import("../src/ladder.js");
 const { periodStart } = await import("../src/ladder-pages.js");
 const { SHOTS, jpegSize, shotRoute, shotsRoom } = await import("../src/ladder-shots.js");
 const readme = (await import("node:fs")).readFileSync(new URL("../README.md", import.meta.url), "utf8");
@@ -1446,6 +1447,138 @@ await check("a match on a co-op level doesn't count, whatever happened in it, an
     assert.equal(f.w.env.LADDER.rows("SELECT counted FROM matches")[0].counted, 0);
     assert.ok(textOf((await f.w.page(`/match/${f.m.id}`)).body).includes("This is a co-op level"));
     assert.equal(textOf((await f.w.page("/players?period=all")).body).includes("Drumsin 1 2"), false);
+});
+
+await check("a bot is a player whose name begins with the word bot", () => {
+    for (const name of ["Bot_Red", "Bot_T800Hybrid", "BOT_Red", "bot_red", "Bot-7", "bot 2", "Bot2", "Bot", "bot", "[Bot] Red",
+                        "[BOT]Red", "-=Bot=-", " Bot_Red", "BotRed", "Bot.Lily"])
+        assert.equal(botName(name), true, name);
+    for (const name of ["Bothan", "Bothan Spy", "BOTHAN", "botox", "Bottle", "Robot", "Red_Bot", "RoboBot", "Abbot", "2bot", "B0t_Red",
+                        "", "Tristamus", "Drumsin", null, undefined])
+        assert.equal(botName(name), false, String(name));
+});
+
+await check("kills between a bot and a person don't count for the standings; the match page shows the game's", async () => {
+    const env = newEnv({ DISCORD_WEBHOOK: "https://discord.test/api/webhooks/1/abc" });
+    discord.length = 0;
+    const w = await new World(env).start();
+    // Drumsin (1) kills Bot_Red (2) three times and Ruri (3) once; Bot_Red
+    // kills Drumsin once and Ruri twice, and itself once; Ruri kills Bot_Red
+    // once and Drumsin once. Bot_Lily (4) and Bot_Red kill each other.
+    const KILLS = [[2, 1], [2, 1], [1, 2], [3, 1], [2, 1], [3, 2], [2, 3], [1, 3], [3, 2], [2, 2], [4, 2], [2, 4]];
+    const id = await playMatch(w, [["Drumsin", KEYS.maw], ["Bot_Red", null], ["Ruri", KEYS.kyle], ["Bot_Lily", null]], KILLS);
+    assert.ok(id);
+    const m = env.LADDER.rows("SELECT * FROM matches WHERE id = ?", id)[0];
+    const detail = JSON.parse(m.detail);
+    const rows = env.LADDER.rows("SELECT * FROM match_players WHERE match_id = ? ORDER BY slot", id);
+    assert.deepEqual(rows.map(r => r.name), ["Drumsin", "Bot_Red", "Ruri", "Bot_Lily"]);
+    assert.deepEqual(detail.bots, [1, 3]);
+    assert.equal(m.counted, 1, "it counts like any other match");
+    assert.equal(m.kills, 12, "with all its kills");
+    // What counts: Drumsin's kill of Ruri, Ruri's of Drumsin, Bot_Red's
+    // suicide, and the bots' kills of each other. Score and places are the
+    // game's.
+    assert.deepEqual(rows.map(r => [r.name, r.score, r.kills, r.deaths, r.suicides, r.streak, r.place, r.won]),
+                     [["Drumsin", 4, 1, 1, 0, 1, 1, 1], ["Bot_Red", 3, 1, 2, 1, 1, 2, 0], ["Ruri", 2, 1, 1, 0, 1, 3, 0],
+                      ["Bot_Lily", 1, 1, 1, 0, 1, 4, 0]]);
+    assert.deepEqual(JSON.parse(rows[0].kinds), [1, 0, 0, 0, 0], "kills by kind: only the one that counts");
+    assert.equal(detail.firstBlood, 0, "first blood: the first kill that counts");
+
+    // The match page: the game's scoreboard and highlights, and a note.
+    const text = textOf((await w.page(`/match/${id}`)).body);
+    assert.match(text, /Drumsin Host 4 4 2 0 2 /);
+    assert.match(text, /Bot_Red 3 4 6 1 1 /);
+    assert.match(text, /Ruri 2 2 3 0 2 /);
+    assert.match(text, /Bot_Lily 1 1 1 0 1 /);
+    assert.ok(text.includes("Bot_Red and Bot_Lily are bots. The scoreboard above is the game's, but kills between a bot and a player don't count for anyone's standings."), text);
+    assert.match(text, /First blood Drumsin /);
+    assert.match(text, /Longest streak Drumsin and Ruri, 2 in one life each/);
+    assert.match(text, /Most deaths Bot_Red, 6/);
+    // Discord has the game's too.
+    assert.equal(discord.length, 1);
+    assert.match(discord[0].embeds[0].description, /Drumsin +4 +4\/2\/0/);
+
+    // The standings and the player's page: only what counts.
+    const board = textOf((await w.page("/players?period=all")).body);
+    assert.match(board, /Drumsin 1 1 1 0 /);
+    assert.match(board, /Ruri 1 1 1 0 /);
+    assert.equal(board.includes("Bot_"), false, "bots have no record");
+    const mine = textOf((await w.page(`/player/${rows[0].player_id}?period=all`)).body);
+    assert.match(mine, /Kills 1 /);
+    assert.match(mine, /Deaths 1 /);
+    assert.ok(mine.includes("With bots"), "its match is marked");
+    assert.match(mine, /4 4 \/ 2 \/ 0/, "and shown as its page has it");
+    assert.equal(mine.includes("Bot_"), false, "no bot among their rivals");
+    assert.match(mine, /Nemesis Ruri , killed by them 1x Favorite target Ruri , killed 1x First bloods 1 /);
+});
+
+await check("a match without bots is as it was", async () => {
+    const w = await new World(newEnv()).start();
+    const id = await playMatch(w, [["Drumsin", KEYS.maw], ["Botham", KEYS.kyle], ["Robot", KEYS.boc]], [[2, 1], [3, 1], [1, 2], [3, 3]]);
+    const detail = JSON.parse(w.env.LADDER.rows("SELECT detail FROM matches WHERE id = ?", id)[0].detail);
+    assert.equal(detail.bots, undefined);
+    assert.deepEqual(w.env.LADDER.rows("SELECT kills, deaths, suicides FROM match_players WHERE match_id = ? ORDER BY slot", id)
+                     .map(r => [r.kills, r.deaths, r.suicides]), [[2, 1, 0], [1, 1, 0], [0, 2, 1]]);
+    const text = textOf((await w.page(`/match/${id}`)).body);
+    assert.equal(text.includes("are bots"), false);
+    assert.equal(text.includes("is a bot"), false);
+});
+
+await check("matches with bots saved before are put right once, with LADDER_BOTS_REDO", async () => {
+    const env = newEnv();
+    const storage = new FakeStorage();
+    const w = await new World(env, storage).start();
+    const KILLS = [[2, 1], [2, 1], [1, 2], [3, 1], [2, 3], [1, 3]];
+    const a = await playMatch(w, [["Drumsin", KEYS.maw], ["Bot_Red", null], ["Ruri", KEYS.kyle]], KILLS);
+    const b = await playMatch(w, [["Drumsin", KEYS.maw], ["Ruri", KEYS.kyle]], [[2, 1], [1, 2]]);
+    const c = await playMatch(w, [["Drumsin", KEYS.maw], ["Bot_Lily", null]], [[2, 1], [2, 1], [1, 2]]);
+    const now = id => env.LADDER.rows("SELECT name, score, kills, deaths, suicides, streak, kinds FROM match_players WHERE match_id = ? ORDER BY slot", id)
+        .map(r => [r.name, r.score, r.kills, r.deaths, r.suicides, r.streak, r.kinds]);
+    const detailOf = id => JSON.parse(env.LADDER.rows("SELECT detail FROM matches WHERE id = ?", id)[0].detail);
+    const right = [now(a), now(c)], rightDetail = [detailOf(a), detailOf(c)];
+    // As they were saved before: every kill counted, and no bots.
+    for (const id of [a, c]) {
+        const { stats, firstBlood } = tally(now(id).length, detailOf(id).kills.map(k => [k[1], k[2], k[3]]));
+        stats.forEach((s, slot) => env.LADDER.db.prepare("UPDATE match_players SET kills = ?, deaths = ?, streak = ?, kinds = ? WHERE match_id = ? AND slot = ?")
+            .run(s.kills, s.deaths, s.streak, JSON.stringify(s.kinds.slice(1)), id, slot));
+        const { bots, ...old } = detailOf(id);
+        env.LADDER.db.prepare("UPDATE matches SET detail = ? WHERE id = ?").run(JSON.stringify({ ...old, firstBlood }), id);
+    }
+    // And one whose rows don't add up to its kills, which is left as it is.
+    const d = await playMatch(w, [["Drumsin", KEYS.maw], ["Bot_Lily", null]], [[2, 1], [1, 2]]);
+    env.LADDER.db.prepare("UPDATE match_players SET kills = 7 WHERE match_id = ? AND slot = 0").run(d);
+    const { bots: dBots, ...dOld } = detailOf(d);
+    env.LADDER.db.prepare("UPDATE matches SET detail = ? WHERE id = ?").run(JSON.stringify(dOld), d);
+    const dRows = now(d);
+    assert.deepEqual(now(a).map(r => r.slice(2, 4)), [[3, 2], [1, 3], [2, 1]], "every kill counted, as before");
+    assert.match(textOf((await w.page("/players?period=all")).body), /Drumsin [-0-9]+ 13 /);
+    const untouched = now(b);
+
+    // A lobby without LADDER_BOTS_REDO leaves them.
+    const w2 = await new World(env, storage).start();
+    await w2.settle();
+    assert.equal(storage.m.get("ladder:bots"), undefined);
+    assert.equal(detailOf(a).bots, undefined);
+
+    // With it, the lobby puts them right as it starts, once.
+    const env3 = { ...env, LADDER_BOTS_REDO: "1" };
+    const w3 = await new World(env3, storage).start();
+    await w3.settle();
+    assert.deepEqual([now(a), now(c)], right);
+    assert.deepEqual([detailOf(a), detailOf(c)], rightDetail);
+    assert.deepEqual(now(b), untouched, "a match without bots is left");
+    assert.deepEqual(now(d), dRows, "and one that doesn't add up");
+    assert.equal(detailOf(d).bots, undefined);
+    assert.ok(logged.some(l => l.includes(`ladder: match ${d} has bots, but its kills don't add up to its rows: left as it is`)));
+    assert.deepEqual(storage.m.get("ladder:bots").matches, [[a, [1]], [c, [1]]]);
+    assert.equal(env.LADDER.rows("SELECT COUNT(*) AS n FROM ladder_cache")[0].n, 0, "the standings are added up again");
+    assert.match(textOf((await w3.page("/players?period=all")).body), /Drumsin [-0-9]+ 9 /);
+    // Not again, and nothing more to do if it were.
+    env.LADDER.db.prepare("UPDATE match_players SET kills = 9 WHERE match_id = ? AND slot = 0").run(a);
+    const w4 = await new World(env3, storage).start();
+    await w4.settle();
+    assert.equal(now(a)[0][2], 9);
+    assert.deepEqual(await redoBots(env.LADDER), [], "its detail says it's done");
 });
 
 await check("a match D1 doesn't take is tried again, and a match nobody ends closes by itself", async () => {

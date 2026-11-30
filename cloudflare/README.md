@@ -350,6 +350,26 @@ that have some enemies in them (Imperial City, Final Namek, Spaceport(ai), the R
 count like any other. Another level is a line in the list and a deploy; its matches from before
 are set right by hand (below).
 
+A bot is a player the computer plays: one whose name begins with the word "bot", in any case and
+after any marks (`botName` in `src/ladder.js`: Bot_Red, BOT-7, bot 2, [Bot] Red and BotRed are bots;
+Bothan, Botox, Robot and Red_Bot aren't). The bots that have played here come from another build of
+the game, which names them `Bot_` and a name. A person's kills of a bot and a bot's kills of a person
+don't count for the standings (Antonio, 2026-11-30: players were adding to their records against
+bots), and a match with bots in it counts like any other otherwise. Its players' rows have the
+numbers that count: their kills, deaths, best run and kills by kind without those kills (a death to
+a bot still ends a run), their suicides, and their score, place and win as the game had them. Its
+detail has the bots' slots (`bots`), and `firstBlood` is the first kill that counts. Its page, its
+line on a player's page and its Discord post show the game's numbers, every kill counted, which its
+kills add up to again (`playedRows`), with a sentence under the scoreboard that names its bots. A
+player's rivals leave out the kills between a bot and a person. The bots seen so far sent no browser
+key, so they have no record and aren't in the standings.
+
+The matches with bots saved before this are put right once for a lobby when `LADDER_BOTS_REDO = "1"`
+is under its vars (`redoBots`): each one's rows are worked out again from its kills, as above, and
+the standings added up again. A match whose kills don't add up to its rows is left as it is (the
+log says which). What it changed is in the lobby's storage (`ladder:bots`). Putting a match back:
+its kills are unchanged, so its rows can be worked out again with every kill counted.
+
 Each match keeps what it was played with: the game, the level's file, title and episode (one that
 isn't the games' own is shown as a custom map), teams or not, the score and time limits, the highest
 Force rank, and the host's mod, which everyone in the room runs. The mod is kept by name and by
@@ -729,6 +749,8 @@ calls to D1 (one to ask, two to take it), and each one shown is one, which reads
   libraries had on 2026-11-16. A co-op level that isn't on it counts until it's added (unless its
   script gave points, which takes the match out by itself): one the libraries get later, one whose
   author doesn't call it co-op, and a listed one hosted from a GOB of another name.
+- A bot is a player by its name (above). A bot named otherwise counts as a person, and a person who
+  calls themselves Bot_ something has their kills of people, and people's of them, taken out.
 - A match's weapon highlights (most saber kills and the like) are left out when kills of a kind no
   game told could change who holds them.
 - A player with no key whose name is no record's, or the name of more than one, has no record: the

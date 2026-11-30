@@ -107,6 +107,16 @@
 // one is kept and shown like any other, marked detail.coop, and isn't
 // counted.
 //
+// A bot is a player the computer plays (botName: a name that begins with the
+// word "bot"). A person's kills of a bot and a bot's kills of a person don't
+// count for the standings, which are of people against each other: they'd
+// add up to whatever a player cares to play against bots for. A match with
+// bots in it counts like any other otherwise. Its players' rows have the
+// numbers that count (their kills, deaths, best run and kills by kind
+// without those kills; score, place and win as the game had them), the
+// detail marks the bots' slots (detail.bots), and its page shows the game's
+// numbers, which its kills have (playedRows).
+//
 // Most matches are played with a mod, which everyone in the room runs (a
 // joiner's game is restarted into the host's, mods.js), so a match has one:
 // its name and fingerprint from the host's entry are kept with the match, as
@@ -244,6 +254,84 @@ export function coopLevel(game, map, mod, episode) {
     if (mod && of(COOP_MODS).includes(low(mod)))
         return true;
     return !!file && of(COOP_LEVELS).some(l => l.files.includes(file) && (!l.gob || gobNames(l.gob, l.id).includes(ep)));
+}
+
+// Whether a player of this name is a bot (above). Antonio, 2026-11-30: a
+// player whose name has "bot" as its prefix. The bots that have played here
+// come from another build of the game, which names them Bot_ and a name
+// (Bot_Red, Bot_T800Hybrid). So it's a name that begins with the word bot, in
+// any case, after any marks: Bot_Red, BOT-7, bot 2, [Bot] Red and BotRed are
+// bots; Bothan, Botox, Robot and Red_Bot aren't. Anyone may call themselves
+// Bot_ something, which only takes their kills of people, and people's of
+// them, out of the standings.
+export function botName(name) {
+    const m = /^[^\p{L}\p{N}]*(bot)(.?)/iu.exec(String(name || ""));
+    return !!m && (!/\p{L}/u.test(m[2]) || (m[1] === "Bot" && /\p{Lu}/u.test(m[2])));
+}
+
+// What each of a match's n players did, from its kills in the order they
+// happened, each [victim, killer (-1 for nobody, or the victim), kind]:
+// their kills, deaths, suicides, longest run of kills in one life (streak),
+// kills by kind (kinds, KINDS), and whether they were in a kill (involved),
+// with the match's first kill's killer (firstBlood, -1 for none). apart(v, k)
+// says a kill of v by k isn't counted: a death all the same, which ends v's
+// run, but neither's kill or death.
+export function tally(n, kills, apart = null) {
+    const stats = Array.from({ length: n }, () => ({ kills: 0, deaths: 0, suicides: 0, streak: 0, run: 0,
+                                                     kinds: [0, 0, 0, 0, 0, 0], involved: false }));
+    let firstBlood = -1;
+    for (const [v, k, kind] of kills) {
+        const victim = stats[v];
+        victim.run = 0;
+        victim.involved = true;
+        const self = k < 0 || k === v;
+        if (!self) {
+            stats[k].involved = true;
+            if (apart && apart(v, k))
+                continue;
+        }
+        victim.deaths++;
+        if (self) {
+            victim.suicides++;
+            continue;
+        }
+        const killer = stats[k];
+        killer.kills++;
+        killer.kinds[kind]++;
+        killer.streak = Math.max(killer.streak, ++killer.run);
+        if (firstBlood < 0)
+            firstBlood = k;
+    }
+    return { stats, firstBlood };
+}
+
+// Whether a kill between these two of a match's players doesn't count: a bot
+// and a person (bots: whether each is one).
+function botApart(bots) {
+    return (v, k) => !!bots[v] !== !!bots[k];
+}
+
+// A match's kills as its detail has them ([secs, victim, killer, kind, games]),
+// as tally takes them, for a match of n players; those that aren't of its
+// players left out.
+function detailKills(detail, n) {
+    const ok = (i, min) => Number.isInteger(i) && i >= min && i < n;
+    return (Array.isArray(detail && detail.kills) ? detail.kills : [])
+        .filter(k => Array.isArray(k) && ok(k[1], 0) && ok(k[2], -1))
+        .map(k => [k[1], k[2], Number.isInteger(k[3]) && k[3] >= 0 && k[3] < KINDS.length ? k[3] : 0]);
+}
+
+// For a match with bots in it (detail.bots), what its n players did as the
+// game had it, every kill counted: rows, slot -> {kills, deaths, suicides,
+// streak, kinds} (kinds as a row has it: the five kinds, as JSON), and its
+// first kill's killer. null for any other match, whose rows have that.
+export function playedRows(detail, n) {
+    if (!detail || !Array.isArray(detail.bots) || !detail.bots.length)
+        return null;
+    const { stats, firstBlood } = tally(n, detailKills(detail, n));
+    const rows = new Map(stats.map((s, slot) => [slot, { kills: s.kills, deaths: s.deaths, suicides: s.suicides,
+                                                         streak: s.streak, kinds: JSON.stringify(s.kinds.slice(1)) }]));
+    return { rows, firstBlood };
 }
 // A match's players are those in a kill, and those whose game reported being
 // in its level for this long: not one who sat in the room without playing
@@ -726,31 +814,17 @@ export function cameBack(m) {
 export function buildRecord(m, why, now) {
     m = cameBack(m);
     const n = m.players.length;
-    const stats = m.players.map(() => ({ kills: 0, deaths: 0, suicides: 0, streak: 0, run: 0,
-                                         kinds: [0, 0, 0, 0, 0, 0], involved: false }));
     // The kills that count, in the order they happened.
     const kills = m.kills.filter(c => c.own || c.by.length >= 2 || !m.players[c.v].reports)
                          .sort((a, b) => a.ts - b.ts);
-    let confirmed = 0, firstBlood = -1;
-    for (const c of kills) {
-        const victim = stats[c.v];
-        victim.deaths++;
-        victim.run = 0;
-        victim.involved = true;
-        if (c.by.length >= 2)
-            confirmed++;
-        if (c.k < 0 || c.k === c.v) {
-            victim.suicides++;
-            continue;
-        }
-        const killer = stats[c.k];
-        killer.kills++;
-        killer.kinds[c.kind]++;
-        killer.involved = true;
-        killer.streak = Math.max(killer.streak, ++killer.run);
-        if (firstBlood < 0)
-            firstBlood = c.k;
-    }
+    const confirmed = kills.filter(c => c.by.length >= 2).length;
+    // What each did as the game had it (stats), and what of it counts for
+    // the standings (counts): without the kills between a bot and a person.
+    const each = kills.map(c => [c.v, c.k, c.kind]);
+    const played = tally(n, each), stats = played.stats;
+    const bots = m.players.map(p => botName(p.name));
+    const counts = bots.some(Boolean) ? tally(n, each, botApart(bots)) : played;
+    const firstBlood = counts.firstBlood;
     const host = m.players.findIndex(p => p.seat === 1);
     const secsOf = (p) => Math.round((p.reports ? p.t : Math.max(0, p.seen - p.joined)) / 1000);
     const secs = host >= 0 && m.players[host].reports ? secsOf(m.players[host])
@@ -794,14 +868,15 @@ export function buildRecord(m, why, now) {
     // Scored by its level's script: the host's scoreboard is the match's.
     const scripted = own > 0;
     const rows = kept.map((i, slot) => {
-        const p = m.players[i], s = stats[i], sb = m.rows[i] || null;
+        const p = m.players[i], s = stats[i], c = counts.stats[i], sb = m.rows[i] || null;
         return {
             slot, pk: p.anon ? "" : p.pk, name: p.anon ? "" : p.name, team: sb ? sb[4] : 0,
             // A level that keeps its own score (Capture the Flag, or one
-            // whose script does): the host's, or none.
+            // whose script does): the host's, or none. The score, and so
+            // the places, are the game's, bots and all.
             score: cogScores || scripted ? (sb ? sb[0] : null) : s.kills - s.suicides,
-            kills: s.kills, deaths: s.deaths, suicides: s.suicides, streak: s.streak, secs: secsOf(p),
-            place: 0, won: 0, host: p.seat === 1 ? 1 : 0, reported: p.reports ? 1 : 0, kinds: s.kinds.slice(1),
+            kills: c.kills, deaths: c.deaths, suicides: c.suicides, streak: c.streak, secs: secsOf(p),
+            place: 0, won: 0, host: p.seat === 1 ? 1 : 0, reported: p.reports ? 1 : 0, kinds: c.kinds.slice(1),
         };
     });
     // Places by score, the same score the same place. With teams, the team
@@ -862,6 +937,10 @@ export function buildRecord(m, why, now) {
         detail.scored = "script";
     if (coop)
         detail.coop = 1;
+    // Its bots: their slots. firstBlood is then the first kill that counts.
+    const botSlots = kept.map((i, slot) => bots[i] ? slot : -1).filter(s => s >= 0);
+    if (botSlots.length)
+        detail.bots = botSlots;
     // Its players who left it and came back (cameBack): their slots.
     const back = kept.map((i, slot) => m.players[i].back ? slot : -1).filter(s => s >= 0);
     if (back.length)
@@ -1132,6 +1211,63 @@ export async function foldNames(db) {
     return folds;
 }
 
+// The matches saved before bots were told apart (botName): each match with a
+// bot in it whose detail doesn't say so yet gets its players' rows worked out
+// again from its kills as buildRecord now does it (their kills, deaths, best
+// run and kills by kind, without the kills between a bot and a person), and
+// its detail the bots' slots and the first kill that counts. A match whose
+// kills don't add up to its rows as they are is left as it is. Run once for a
+// lobby when LADDER_BOTS_REDO is "1" (Ladder.redoBots). Returns the matches
+// it changed, [[id, [bot slots]], ...]. Each match keeps its kills, which
+// tally adds up to its rows as they were.
+export async function redoBots(db) {
+    const found = (await db.prepare(
+        `SELECT match_id, slot, name, kills, deaths, suicides, streak FROM match_players
+         WHERE match_id IN (SELECT DISTINCT match_id FROM match_players WHERE name LIKE '%bot%')
+         ORDER BY match_id, slot`).all()).results;
+    const byMatch = new Map();
+    for (const r of found) {
+        if (!byMatch.has(r.match_id))
+            byMatch.set(r.match_id, []);
+        byMatch.get(r.match_id).push(r);
+    }
+    const done = [];
+    for (const [id, rows] of byMatch) {
+        const n = rows.length;
+        const bots = rows.map(r => botName(r.name));
+        if (!bots.some(Boolean) || rows.some((r, i) => r.slot !== i))
+            continue;
+        const m = await db.prepare("SELECT detail FROM matches WHERE id = ?").bind(id).first();
+        let detail = null;
+        try {
+            detail = JSON.parse(m && m.detail);
+        } catch (e) {
+            // Left as it is.
+        }
+        if (!isObject(detail) || Array.isArray(detail.bots))
+            continue;
+        const kills = detailKills(detail, n);
+        const before = tally(n, kills).stats;
+        if (rows.some((r, i) => ["kills", "deaths", "suicides", "streak"].some(k => r[k] !== before[i][k]))) {
+            console.log(`ladder: match ${id} has bots, but its kills don't add up to its rows: left as it is`);
+            continue;
+        }
+        const { stats, firstBlood } = tally(n, kills, botApart(bots));
+        const slots = bots.map((b, slot) => b ? slot : -1).filter(s => s >= 0);
+        const statements = stats.map((s, slot) => db.prepare(
+            "UPDATE match_players SET kills = ?, deaths = ?, streak = ?, kinds = ? WHERE match_id = ? AND slot = ?")
+            .bind(s.kills, s.deaths, s.streak, JSON.stringify(s.kinds.slice(1)), id, slot));
+        statements.push(db.prepare("UPDATE matches SET detail = ? WHERE id = ?")
+            .bind(JSON.stringify({ ...detail, firstBlood, bots: slots }), id));
+        await db.batch(statements);
+        done.push([id, slots]);
+        console.log(`ladder: match ${id}: the kills between its bots (slots ${slots.join(", ")}) and its people taken out of its rows`);
+    }
+    if (done.length)
+        await db.prepare("DELETE FROM ladder_cache").run();
+    return done;
+}
+
 // Who won a match, from its players' rows ({name, team, score, won}) and its
 // teams' scores: {name, team, score}. name is the winner's ("" for one not
 // recorded by name) or null when a team won or nobody did; team is the
@@ -1183,10 +1319,13 @@ function minutes(secs) {
 export function discordMessage(id, rec, origin) {
     const rows = [...rec.rows].sort((a, b) => a.place - b.place || a.slot - b.slot).slice(0, 16);
     const width = Math.max(4, ...rows.map(r => Array.from(r.name || "Anonymous").length));
+    // What the game showed: the level's own scoreboard, or with bots in it,
+    // every kill.
     const shown = gameRows(rec.detail);
+    const played = playedRows(rec.detail, rec.rows.length);
     const lines = rows.map(r => {
         const name = plain(r.name || "Anonymous");
-        const n = shown.get(r.slot) || r;
+        const n = shown.get(r.slot) || (played && played.rows.get(r.slot)) || r;
         return `${String(r.place).padStart(2)}. ${name}${" ".repeat(width - Array.from(name).length)}  ` +
                `${String(r.score ?? "-").padStart(4)}  ${n.kills}/${n.deaths}/${n.suicides}`;
     });
@@ -1258,7 +1397,23 @@ export class Ladder {
         }
         if (this.unsaved.length)
             this.later(() => this.saveAll());
+        // LADDER_BOTS_REDO = "1": the matches saved before bots were told
+        // apart are put right, once for this lobby (redoBots).
+        if (this.lobby.env.LADDER_BOTS_REDO === "1" && !(await storage.get("ladder:bots")))
+            this.later(() => this.redoBots());
         this.wake();
+    }
+
+    // What was changed is kept ("ladder:bots"), and a failure tried again the
+    // next time the lobby starts.
+    async redoBots() {
+        try {
+            const matches = await redoBots(this.lobby.env.LADDER);
+            this.lobby.ctx.storage.put("ladder:bots", { at: Date.now(), matches });
+            console.log(`ladder: ${matches.length} earlier match(es) with bots in them put right`);
+        } catch (e) {
+            console.log(`ladder: the earlier matches with bots in them weren't put right (${e.message})`);
+        }
     }
 
     // The name the host's game gives the level a room is on, for the
