@@ -352,8 +352,9 @@ are set right by hand (below).
 
 A bot is a player the computer plays: one whose name begins with the word "bot", in any case and
 after any marks (`botName` in `src/ladder.js`: Bot_Red, BOT-7, bot 2, [Bot] Red and BotRed are bots;
-Bothan, Botox, Robot and Red_Bot aren't). The bots that have played here come from another build of
-the game, which names them `Bot_` and a name. A person's kills of a bot and a bot's kills of a person
+Bothan, Botox, Robot and Red_Bot aren't), or one of `BOT_NAMES`, bots not called bot, by name in
+any case (Darth_Lilitari, Antonio 2026-11-30). The bots that have played here come from another
+build of the game, which names them `Bot_` and a name. A person's kills of a bot and a bot's kills of a person
 don't count for the standings (Antonio, 2026-11-30: players were adding to their records against
 bots), and a match with bots in it counts like any other otherwise. Its players' rows have the
 numbers that count: their kills, deaths, best run and kills by kind without those kills (a death to
@@ -366,8 +367,9 @@ player's rivals leave out the kills between a bot and a person. The bots seen so
 key, so they have no record and aren't in the standings.
 
 The matches with bots saved before this are put right once for a lobby when `LADDER_BOTS_REDO = "1"`
-is under its vars, and again when it's set to another value (`redoBots`; a match already put right is
-left as it is): each one's rows are worked out again from its kills, as above, and
+is under its vars, and again when it's set to another value, as after a name is added to `BOT_NAMES`
+(`redoBots`; a match whose bots are those its detail names is left as it is): each one's rows are
+worked out again from its kills, as above, and
 the standings added up again. A match whose kills don't add up to its rows is left as it is (the
 log says which). What it changed is in the lobby's storage (`ladder:bots`). Putting a match back:
 its kills are unchanged, so its rows can be worked out again with every kill counted.
@@ -751,8 +753,9 @@ calls to D1 (one to ask, two to take it), and each one shown is one, which reads
   libraries had on 2026-11-16. A co-op level that isn't on it counts until it's added (unless its
   script gave points, which takes the match out by itself): one the libraries get later, one whose
   author doesn't call it co-op, and a listed one hosted from a GOB of another name.
-- A bot is a player by its name (above). A bot named otherwise counts as a person, and a person who
-  calls themselves Bot_ something has their kills of people, and people's of them, taken out.
+- A bot is a player by its name (above). A bot named otherwise counts as a person until its name is
+  added to `BOT_NAMES`, and a person who calls themselves Bot_ something, or a listed name, has their
+  kills of people, and people's of them, taken out.
 - A match's weapon highlights (most saber kills and the like) are left out when kills of a kind no
   game told could change who holds them.
 - A player with no key whose name is no record's, or the name of more than one, has no record: the

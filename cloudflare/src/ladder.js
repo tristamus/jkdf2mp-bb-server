@@ -263,9 +263,15 @@ export function coopLevel(game, map, mod, episode) {
 // any case, after any marks: Bot_Red, BOT-7, bot 2, [Bot] Red and BotRed are
 // bots; Bothan, Botox, Robot and Red_Bot aren't. Anyone may call themselves
 // Bot_ something, which only takes their kills of people, and people's of
-// them, out of the standings.
+// them, out of the standings. BOT_NAMES are bots too: names, in lowercase, of
+// bots that aren't called bot (Antonio, 2026-11-30 02:32Z: "Darth_Lilitari",
+// "that is also a bot"), whatever the letters' case.
+export const BOT_NAMES = ["darth_lilitari"];
 export function botName(name) {
-    const m = /^[^\p{L}\p{N}]*(bot)(.?)/iu.exec(String(name || ""));
+    const text = String(name || "");
+    if (BOT_NAMES.includes(text.trim().toLowerCase()))
+        return true;
+    const m = /^[^\p{L}\p{N}]*(bot)(.?)/iu.exec(text);
     return !!m && (!/\p{L}/u.test(m[2]) || (m[1] === "Bot" && /\p{Lu}/u.test(m[2])));
 }
 
@@ -1211,21 +1217,23 @@ export async function foldNames(db) {
     return folds;
 }
 
-// The matches saved before bots were told apart (botName): each match with a
-// bot in it whose detail doesn't say so yet gets its players' rows worked out
-// again from its kills as buildRecord now does it (their kills, deaths, best
-// run and kills by kind, without the kills between a bot and a person), and
-// its detail the bots' slots and the first kill that counts. A match whose
-// kills don't add up to its rows as they are is left as it is. Run once for a
-// lobby when LADDER_BOTS_REDO is "1", and again for another value (Ladder.
-// redoBots). Returns the matches
-// it changed, [[id, [bot slots]], ...]. Each match keeps its kills, which
-// tally adds up to its rows as they were.
+// The matches saved before bots were told apart as they are now (botName):
+// each match with a bot in it whose detail doesn't name the same bots
+// (detail.bots, none for a match saved before kit 239) gets its players' rows
+// worked out again from its kills as buildRecord now does it (their kills,
+// deaths, best run and kills by kind, without the kills between a bot and a
+// person), and its detail the bots' slots and the first kill that counts. A
+// match whose kills don't add up to its rows as they are is left as it is.
+// Run once for a lobby when LADDER_BOTS_REDO is "1", and again for another
+// value (Ladder.redoBots), as when a name is added to BOT_NAMES. Returns the
+// matches it changed, [[id, [bot slots]], ...]. Each match keeps its kills,
+// which tally adds up to its rows as they were.
 export async function redoBots(db) {
     const found = (await db.prepare(
         `SELECT match_id, slot, name, kills, deaths, suicides, streak FROM match_players
-         WHERE match_id IN (SELECT DISTINCT match_id FROM match_players WHERE name LIKE '%bot%')
-         ORDER BY match_id, slot`).all()).results;
+         WHERE match_id IN (SELECT DISTINCT match_id FROM match_players
+                            WHERE name LIKE '%bot%' OR LOWER(TRIM(name)) IN (${BOT_NAMES.map(() => "?").join(", ")}))
+         ORDER BY match_id, slot`).bind(...BOT_NAMES).all()).results;
     const byMatch = new Map();
     for (const r of found) {
         if (!byMatch.has(r.match_id))
@@ -1236,7 +1244,8 @@ export async function redoBots(db) {
     for (const [id, rows] of byMatch) {
         const n = rows.length;
         const bots = rows.map(r => botName(r.name));
-        if (!bots.some(Boolean) || rows.some((r, i) => r.slot !== i))
+        const slots = bots.map((b, slot) => b ? slot : -1).filter(s => s >= 0);
+        if (rows.some((r, i) => r.slot !== i))
             continue;
         const m = await db.prepare("SELECT detail FROM matches WHERE id = ?").bind(id).first();
         let detail = null;
@@ -1245,24 +1254,30 @@ export async function redoBots(db) {
         } catch (e) {
             // Left as it is.
         }
-        if (!isObject(detail) || Array.isArray(detail.bots))
+        if (!isObject(detail))
             continue;
+        // The bots it was saved with, or last put right with.
+        const was = Array.isArray(detail.bots) ? detail.bots.filter(s => Number.isInteger(s) && s >= 0 && s < n) : [];
+        if (was.length === slots.length && was.every(s => bots[s]))
+            continue;
+        const wasBot = rows.map((r, slot) => was.includes(slot));
         const kills = detailKills(detail, n);
-        const before = tally(n, kills).stats;
+        const before = tally(n, kills, was.length ? botApart(wasBot) : null).stats;
         if (rows.some((r, i) => ["kills", "deaths", "suicides", "streak"].some(k => r[k] !== before[i][k]))) {
             console.log(`ladder: match ${id} has bots, but its kills don't add up to its rows: left as it is`);
             continue;
         }
-        const { stats, firstBlood } = tally(n, kills, botApart(bots));
-        const slots = bots.map((b, slot) => b ? slot : -1).filter(s => s >= 0);
+        const { stats, firstBlood } = tally(n, kills, slots.length ? botApart(bots) : null);
         const statements = stats.map((s, slot) => db.prepare(
             "UPDATE match_players SET kills = ?, deaths = ?, streak = ?, kinds = ? WHERE match_id = ? AND slot = ?")
             .bind(s.kills, s.deaths, s.streak, JSON.stringify(s.kinds.slice(1)), id, slot));
+        const { bots: _, ...rest } = detail;
         statements.push(db.prepare("UPDATE matches SET detail = ? WHERE id = ?")
-            .bind(JSON.stringify({ ...detail, firstBlood, bots: slots }), id));
+            .bind(JSON.stringify(slots.length ? { ...rest, firstBlood, bots: slots } : { ...rest, firstBlood }), id));
         await db.batch(statements);
         done.push([id, slots]);
-        console.log(`ladder: match ${id}: the kills between its bots (slots ${slots.join(", ")}) and its people taken out of its rows`);
+        console.log(`ladder: match ${id}: the kills between its bots (slots ${slots.join(", ") || "none"}) and its people ` +
+                    `taken out of its rows (before: ${was.join(", ") || "none"})`);
     }
     if (done.length)
         await db.prepare("DELETE FROM ladder_cache").run();

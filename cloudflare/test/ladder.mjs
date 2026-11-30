@@ -1451,10 +1451,10 @@ await check("a match on a co-op level doesn't count, whatever happened in it, an
 
 await check("a bot is a player whose name begins with the word bot", () => {
     for (const name of ["Bot_Red", "Bot_T800Hybrid", "BOT_Red", "bot_red", "Bot-7", "bot 2", "Bot2", "Bot", "bot", "[Bot] Red",
-                        "[BOT]Red", "-=Bot=-", " Bot_Red", "BotRed", "Bot.Lily"])
+                        "[BOT]Red", "-=Bot=-", " Bot_Red", "BotRed", "Bot.Lily", "Darth_Lilitari", "darth_lilitari", " DARTH_LILITARI "])
         assert.equal(botName(name), true, name);
     for (const name of ["Bothan", "Bothan Spy", "BOTHAN", "botox", "Bottle", "Robot", "Red_Bot", "RoboBot", "Abbot", "2bot", "B0t_Red",
-                        "", "Tristamus", "Drumsin", null, undefined])
+                        "", "Tristamus", "Drumsin", "Darth_Lilitari2", "Darth Lilitari", "Lilitari", null, undefined])
         assert.equal(botName(name), false, String(name));
 });
 
@@ -1587,6 +1587,38 @@ await check("matches with bots saved before are put right once, with LADDER_BOTS
     const w6 = await new World({ ...env, LADDER_BOTS_REDO: "0" }, storage).start();
     await w6.settle();
     assert.equal(storage.m.get("ladder:bots").run, "2", "\"0\" is off");
+});
+
+await check("a name added to the bots puts the matches already put right right again, for another LADDER_BOTS_REDO", async () => {
+    const env = newEnv();
+    const storage = new FakeStorage();
+    const w = await new World(env, storage).start();
+    // Darth_Lilitari (1) hosts, with Bot_Red (2) and Ruri (3).
+    const KILLS = [[3, 1], [2, 1], [1, 3], [2, 3], [3, 2], [1, 2], [3, 1]];
+    const id = await playMatch(w, [["Darth_Lilitari", null], ["Bot_Red", null], ["Ruri", KEYS.kyle]], KILLS);
+    const now = () => env.LADDER.rows("SELECT kills, deaths, suicides, streak, kinds FROM match_players WHERE match_id = ? ORDER BY slot", id)
+        .map(r => [r.kills, r.deaths, r.suicides, r.streak, r.kinds]);
+    const detailOf = () => JSON.parse(env.LADDER.rows("SELECT detail FROM matches WHERE id = ?", id)[0].detail);
+    assert.deepEqual(detailOf().bots, [0, 1]);
+    assert.deepEqual(now().map(r => r.slice(0, 2)), [[1, 1], [1, 1], [0, 0]], "Ruri's kills of bots and theirs of Ruri are out");
+    const right = now(), rightDetail = detailOf();
+    // Run for "1" with nothing to do (its bots are those its detail names).
+    await (await new World({ ...env, LADDER_BOTS_REDO: "1" }, storage).start()).settle();
+    assert.deepEqual([storage.m.get("ladder:bots").run, storage.m.get("ladder:bots").matches], ["1", []]);
+    // As kit 239 saved it, Bot_Red alone a bot.
+    const { stats, firstBlood } = tally(3, rightDetail.kills.map(k => [k[1], k[2], k[3]]), (v, k) => (v === 1) !== (k === 1));
+    stats.forEach((s, slot) => env.LADDER.db.prepare("UPDATE match_players SET kills = ?, deaths = ?, streak = ?, kinds = ? WHERE match_id = ? AND slot = ?")
+        .run(s.kills, s.deaths, s.streak, JSON.stringify(s.kinds.slice(1)), id, slot));
+    env.LADDER.db.prepare("UPDATE matches SET detail = ? WHERE id = ?").run(JSON.stringify({ ...rightDetail, firstBlood, bots: [1] }), id);
+    assert.deepEqual(now().map(r => r.slice(0, 2)), [[2, 1], [0, 0], [1, 2]]);
+    // The same value again does nothing; another puts it right.
+    await (await new World({ ...env, LADDER_BOTS_REDO: "1" }, storage).start()).settle();
+    assert.deepEqual(detailOf().bots, [1]);
+    await (await new World({ ...env, LADDER_BOTS_REDO: "2" }, storage).start()).settle();
+    assert.deepEqual([now(), detailOf()], [right, rightDetail]);
+    assert.deepEqual(storage.m.get("ladder:bots"), { ...storage.m.get("ladder:bots"), run: "2", matches: [[id, [0, 1]]] });
+    assert.ok(logged.some(l => l.includes(`ladder: match ${id}: the kills between its bots (slots 0, 1) and its people taken out of its rows (before: 1)`)));
+    assert.deepEqual(await redoBots(env.LADDER), [], "and then it's done");
 });
 
 await check("a match D1 doesn't take is tried again, and a match nobody ends closes by itself", async () => {

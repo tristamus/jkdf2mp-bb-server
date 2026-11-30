@@ -931,7 +931,7 @@ function tabs(label, items, current) {
 
 const HOW_COUNTED = `Only matches that count are added up: two minutes or longer, reported by two games or more, with no password,
           not scored by their level's own script, and not on a co-op level. Kills between a bot (a player whose name begins with
-          "Bot") and a person don't count. A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
+          "Bot", or one known to be a bot) and a person don't count. A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
 
 // GET /players
 export async function playersPage(db, url, viewerHash, now) {
