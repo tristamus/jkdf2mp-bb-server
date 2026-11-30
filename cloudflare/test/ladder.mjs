@@ -1573,12 +1573,20 @@ await check("matches with bots saved before are put right once, with LADDER_BOTS
     assert.deepEqual(storage.m.get("ladder:bots").matches, [[a, [1]], [c, [1]]]);
     assert.equal(env.LADDER.rows("SELECT COUNT(*) AS n FROM ladder_cache")[0].n, 0, "the standings are added up again");
     assert.match(textOf((await w3.page("/players?period=all")).body), /Drumsin [-0-9]+ 9 /);
-    // Not again, and nothing more to do if it were.
+    assert.equal(storage.m.get("ladder:bots").run, "1");
+    // Not again for the same value, and nothing more to do for another: a
+    // match put right is left as it is.
     env.LADDER.db.prepare("UPDATE match_players SET kills = 9 WHERE match_id = ? AND slot = 0").run(a);
     const w4 = await new World(env3, storage).start();
     await w4.settle();
     assert.equal(now(a)[0][2], 9);
-    assert.deepEqual(await redoBots(env.LADDER), [], "its detail says it's done");
+    const w5 = await new World({ ...env, LADDER_BOTS_REDO: "2" }, storage).start();
+    await w5.settle();
+    assert.deepEqual([storage.m.get("ladder:bots").run, storage.m.get("ladder:bots").matches], ["2", []]);
+    assert.equal(now(a)[0][2], 9, "its detail says it's done");
+    const w6 = await new World({ ...env, LADDER_BOTS_REDO: "0" }, storage).start();
+    await w6.settle();
+    assert.equal(storage.m.get("ladder:bots").run, "2", "\"0\" is off");
 });
 
 await check("a match D1 doesn't take is tried again, and a match nobody ends closes by itself", async () => {

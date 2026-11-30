@@ -1217,7 +1217,8 @@ export async function foldNames(db) {
 // run and kills by kind, without the kills between a bot and a person), and
 // its detail the bots' slots and the first kill that counts. A match whose
 // kills don't add up to its rows as they are is left as it is. Run once for a
-// lobby when LADDER_BOTS_REDO is "1" (Ladder.redoBots). Returns the matches
+// lobby when LADDER_BOTS_REDO is "1", and again for another value (Ladder.
+// redoBots). Returns the matches
 // it changed, [[id, [bot slots]], ...]. Each match keeps its kills, which
 // tally adds up to its rows as they were.
 export async function redoBots(db) {
@@ -1398,18 +1399,21 @@ export class Ladder {
         if (this.unsaved.length)
             this.later(() => this.saveAll());
         // LADDER_BOTS_REDO = "1": the matches saved before bots were told
-        // apart are put right, once for this lobby (redoBots).
-        if (this.lobby.env.LADDER_BOTS_REDO === "1" && !(await storage.get("ladder:bots")))
-            this.later(() => this.redoBots());
+        // apart are put right, once for this lobby (redoBots). Once for each
+        // of its values: another ("2") runs it again, which leaves the matches
+        // put right before as they are.
+        const redo = this.lobby.env.LADDER_BOTS_REDO;
+        if (redo && redo !== "0" && ((await storage.get("ladder:bots")) || {}).run !== redo)
+            this.later(() => this.redoBots(redo));
         this.wake();
     }
 
     // What was changed is kept ("ladder:bots"), and a failure tried again the
     // next time the lobby starts.
-    async redoBots() {
+    async redoBots(run) {
         try {
             const matches = await redoBots(this.lobby.env.LADDER);
-            this.lobby.ctx.storage.put("ladder:bots", { at: Date.now(), matches });
+            this.lobby.ctx.storage.put("ladder:bots", { run, at: Date.now(), matches });
             console.log(`ladder: ${matches.length} earlier match(es) with bots in them put right`);
         } catch (e) {
             console.log(`ladder: the earlier matches with bots in them weren't put right (${e.message})`);

@@ -365,7 +365,8 @@ player's rivals leave out the kills between a bot and a person. The bots seen so
 key, so they have no record and aren't in the standings.
 
 The matches with bots saved before this are put right once for a lobby when `LADDER_BOTS_REDO = "1"`
-is under its vars (`redoBots`): each one's rows are worked out again from its kills, as above, and
+is under its vars, and again when it's set to another value (`redoBots`; a match already put right is
+left as it is): each one's rows are worked out again from its kills, as above, and
 the standings added up again. A match whose kills don't add up to its rows is left as it is (the
 log says which). What it changed is in the lobby's storage (`ladder:bots`). Putting a match back:
 its kills are unchanged, so its rows can be worked out again with every kill counted.
