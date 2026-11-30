@@ -357,7 +357,8 @@ the game, which names them `Bot_` and a name. A person's kills of a bot and a bo
 don't count for the standings (Antonio, 2026-11-30: players were adding to their records against
 bots), and a match with bots in it counts like any other otherwise. Its players' rows have the
 numbers that count: their kills, deaths, best run and kills by kind without those kills (a death to
-a bot still ends a run), their suicides, and their score, place and win as the game had them. Its
+a bot still ends a run), their suicides, and their score, place and win as the game had them (the
+standings work a score out from kills and suicides, so theirs drops those kills too). Its
 detail has the bots' slots (`bots`), and `firstBlood` is the first kill that counts. Its page, its
 line on a player's page and its Discord post show the game's numbers, every kill counted, which its
 kills add up to again (`playedRows`), with a sentence under the scoreboard that names its bots. A
