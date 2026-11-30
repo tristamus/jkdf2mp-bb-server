@@ -49,7 +49,7 @@
 // landing page to send them. Its routes are answered from here too.
 
 import { COUNT_AGREE, KEY_COOKIE, MODE_COG_SCORES, MODE_TEAMS, NAME_KEY, TEAMS, cookieKey, ensureSchema, gameRow, gameRows, hashKey,
-         winnerOf } from "./ladder.js";
+         playedRows, winnerOf } from "./ladder.js";
 import { SHOTS, shotRoute, shotsOn, shotsQuery } from "./ladder-shots.js";
 
 // Chrome keeps a cookie 400 days at most, so each visit sets it again.
@@ -470,10 +470,14 @@ export async function matchPage(db, id, viewerHash, opts = {}) {
                      It may have been removed. <a href="/matches">See the latest matches</a></p></div>${side}`,
                     { noStore: true });
     }
-    const rows = answers[1].results;
+    const detail = parse(m.detail, {});
+    // With bots in it: its rows have what counts for the standings, and the
+    // page shows what the game had, every kill counted.
+    const played = playedRows(detail, answers[1].results.length);
+    const rows = played ? answers[1].results.map(r => ({ ...r, ...played.rows.get(r.slot) })) : answers[1].results;
+    const firstBlood = played ? played.firstBlood : detail.firstBlood;
     const you = viewerHash && answers[4].results[0] ? answers[4].results[0].id : 0;
     const shots = opts.shots ? answers.at(-1).results.slice(0, SHOTS.perMatch) : [];
-    const detail = parse(m.detail, {});
     const names = shownNames(rows);
     // slot -> the name shown, for the detail's numbers.
     const bySlot = new Map(rows.map((r, i) => [r.slot, names[i]]));
@@ -558,6 +562,11 @@ export async function matchPage(db, id, viewerHash, opts = {}) {
         doesn't count for the standings.</p>`
         : coop ? `<p class="sub own">This is a co-op level: its players play against the level's own characters, and the game
         counts a death by one of them as a suicide. Matches on it don't count for the standings.</p>` : "";
+    // Its bots, as their names were when it was saved.
+    const bots = played ? detail.bots.map(s => bySlot.get(s)).filter(n => typeof n === "string").map(esc) : [];
+    const botNote = bots.length ? `<p class="sub own">${bots.length > 1 ? bots.slice(0, -1).join(", ") + " and " + bots.at(-1) : bots[0]}
+        ${bots.length > 1 ? "are bots" : "is a bot"}. The scoreboard above is the game's, but kills between a bot and a player
+        don't count for anyone's standings.</p>` : "";
 
     // Highlights: each only when there's something to say, and with every
     // player who shares it. spare: how many more any player might have that
@@ -583,8 +592,8 @@ export async function matchPage(db, id, viewerHash, opts = {}) {
     // of them could be anyone's saber or Force kill.
     const untold = Math.max(0, killsByOthers - known);
     const highlights = [];
-    if (Number.isInteger(detail.firstBlood) && bySlot.has(detail.firstBlood))
-        highlights.push(["First blood", esc(bySlot.get(detail.firstBlood))]);
+    if (Number.isInteger(firstBlood) && bySlot.has(firstBlood))
+        highlights.push(["First blood", esc(bySlot.get(firstBlood))]);
     const streak = best("streak", 2);
     if (streak)
         highlights.push(["Longest streak", held(streak, " in one life")]);
@@ -666,7 +675,7 @@ export async function matchPage(db, id, viewerHash, opts = {}) {
             </tbody>
           </table>
         </div>
-        ${ownNote}
+        ${ownNote}${botNote}
         <div class="cards">
           ${highlights.length ? `<section class="card"><h3>Highlights</h3><div class="body"><table>
             ${highlights.map(([k, v]) => `<tr><td class="soft">${k}</td><td class="num">${v}</td></tr>`).join("")}
@@ -921,8 +930,8 @@ function tabs(label, items, current) {
 }
 
 const HOW_COUNTED = `Only matches that count are added up: two minutes or longer, reported by two games or more, with no password,
-          not scored by their level's own script, and not on a co-op level.
-          A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
+          not scored by their level's own script, and not on a co-op level. Kills between a bot (a player whose name begins with
+          "Bot", or one known to be a bot) and a person don't count. A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
 
 // GET /players
 export async function playersPage(db, url, viewerHash, now) {
@@ -1279,12 +1288,14 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
         db.prepare(`SELECT m.id, m.title, m.ended_at, m.players, mp.kills, mp.place, mp.won ${mine}
                     ORDER BY mp.kills DESC, m.id DESC LIMIT 1`).bind(...args),
         // own: in a match scored by its level's script, the host's
-        // scoreboard row for them, which is what its page shows.
+        // scoreboard row for them, which is what its page shows. bot_detail:
+        // a match with bots in it has its detail, for what the game had.
         db.prepare(`SELECT m.id, m.title, m.episode, m.mod, m.pack, m.players, m.secs, m.ended_at, m.counted, m.mode,
-                           mp.name, mp.place, mp.won, mp.score, mp.kills, mp.deaths, mp.suicides,
+                           mp.slot, mp.name, mp.place, mp.won, mp.score, mp.kills, mp.deaths, mp.suicides,
                            (SELECT j.value FROM json_each(m.detail, '$.sb') j
                             WHERE json_extract(m.detail, '$.scored') = 'script'
-                              AND json_extract(j.value, '$[0]') = mp.slot) AS own
+                              AND json_extract(j.value, '$[0]') = mp.slot) AS own,
+                           CASE WHEN json_extract(m.detail, '$.bots') IS NOT NULL THEN m.detail END AS bot_detail
                     FROM match_players mp JOIN matches m ON m.id = mp.match_id
                     WHERE ${MINE} AND m.game = ? AND m.hidden = 0 AND m.locked = 0
                     ORDER BY m.id DESC LIMIT ${PLAYER_MATCHES}`).bind(id, id, game),
@@ -1346,10 +1357,12 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
     };
     for (const m of answers[6].results) {
         const inMatch = seats.get(m.id) || new Map();
-        const kills = parse(m.detail, {}).kills;
-        for (const k of Array.isArray(kills) ? kills : []) {
+        const detail = parse(m.detail, {});
+        // Not a kill between a bot and a person, which doesn't count.
+        const bots = new Set(Array.isArray(detail.bots) ? detail.bots : []);
+        for (const k of Array.isArray(detail.kills) ? detail.kills : []) {
             const victim = inMatch.get(k[1]), killer = inMatch.get(k[2]);
-            if (!victim || !killer || victim === killer)
+            if (!victim || !killer || victim === killer || bots.has(k[1]) !== bots.has(k[2]))
                 continue;
             if (killer.pid === id && victim.pid !== id)
                 other(victim).killed++;
@@ -1426,11 +1439,13 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
            ${period !== "all" && in_.counted ? `<a href="${playerLink(id, game, "all")}">Show all time</a>` : ""}</p>`;
 
     const recent = answers[4].results;
+    // Each as its page has it: the game's numbers.
     const matchRows = recent.map(r => {
-        const n = gameRow(parse(r.own, null)) || r;
+        const played = r.bot_detail ? playedRows(parse(r.bot_detail, null), r.players) : null;
+        const n = gameRow(parse(r.own, null)) || (played && played.rows.get(r.slot)) || r;
         return `
             <tr>
-              <td class="level"><a href="/match/${r.id}">${esc(r.title)}</a>${customMap(r.episode) ? ` <span class="tag soft">Custom</span>` : ""}${r.counted ? "" : ` <span class="tag soft">Not counted</span>`}</td>
+              <td class="level"><a href="/match/${r.id}">${esc(r.title)}</a>${customMap(r.episode) ? ` <span class="tag soft">Custom</span>` : ""}${r.counted ? "" : ` <span class="tag soft">Not counted</span>`}${played ? ` <span class="tag soft">With bots</span>` : ""}</td>
               <td class="mod">${esc(r.mod) || (r.pack ? "Remastered pack" : `<span class="soft">&ndash;</span>`)}</td>
               <td class="num">${r.won ? `<span class="place p1">1</span>` : ordinal(r.place)} of ${r.players}</td>
               <td class="num strong">${r.score ?? "&ndash;"}</td>
