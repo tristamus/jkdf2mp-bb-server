@@ -23,7 +23,7 @@ const { Lobby } = await import("../src/lobby.js");
 const chat = await import("../src/chat.js");
 const { linkish, chatText, chatName, KEEP_LINES, KEEP_MS, BURST, REFILL_MS, SAME_MS, SLOW_MS, COOL_MS, FLOOD_REFUSED,
         SHOWS_MAX, REPORTS_PER_HOUR, LONG_MAX, LONG_MS, ROOM_MAX, AUTO_SLOW_MS, AUTO_PAUSE_MS, NAMES_MAX, OPS_MAX,
-        OPS_OFF_MS } = chat;
+        OPS_OFF_MS, STYLES } = chat;
 
 const realLog = console.log;
 console.log = (...a) => {
@@ -173,6 +173,43 @@ await check("a page comes in, hears the room's lines and who's there, and everyo
     const log2 = chatOf(c.take()).find(([op]) => op === "log")[1];
     assert.deepEqual(log2.lines.map(l => `${l.name}> ${l.text}`), ["MaraJade> hi all", "Kyle_K> only here"]);
     assert.ok(log2.lines.every(l => !("b" in l) && !("h" in l)), "never who sent it beyond the name");
+});
+
+await check("text styles: only Small or Large and Regular go out with a page's lines, kept with them; anything else is the Zone's", async () => {
+    const w = await new World().start();
+    const a = await w.in("Kyle_K", { ip: "203.0.113.21" });
+    const b = await w.in("MaraJade", { ip: "203.0.113.22" });
+    a.take(); b.take();
+    const lineOf = ws => chatOf(ws.take()).filter(([op, v]) => op === "line" && !v.kind).map(([, v]) => v);
+    // Before chat in too: a new page says its style first.
+    const c = await w.page("203.0.113.23");
+    await w.say(c, "chat style lr");
+    await w.in("Corran_H", { page: c });
+    c.take(); a.take(); b.take();
+    await w.talk(c, "large and regular");
+    assert.deepEqual(lineOf(a).map(v => [v.text, v.st]), [["large and regular", "lr"]]);
+    for (const [i, [st, want]] of [["s", "s"], ["l", "l"], ["r", "r"], ["sr", "sr"], ["-", undefined],
+                              ["xl", undefined], ["l", "l"], ["99px", undefined], ["l", "l"], ["lrb", undefined],
+                              ["S", undefined], ["ls", undefined]].entries()) {
+        later(SLOW_MS);
+        await w.say(b, "chat style " + st);
+        await w.talk(b, "as " + st + (i > 5 ? " " + i : ""));
+        const got = lineOf(a);
+        assert.equal(got.length, 1, st);
+        assert.equal(got[0].st, want, st);
+        assert.ok(!("st" in got[0]) || want, "no st at all for the Zone's own: " + st);
+    }
+    await w.say(b, "chat style l l");
+    later(SLOW_MS);
+    await w.talk(b, "two words for a style aren't taken");
+    assert.equal(lineOf(a)[0].st, undefined);
+    // Kept with the line: the log and a restart have it.
+    const w2 = await new World(w.env, w.storage).start();
+    const late = await w2.in("Reader", { ip: "203.0.113.24" });
+    const lines = chatOf(late.take()).find(([op]) => op === "log")[1].lines;
+    assert.equal(lines.find(l => l.text === "large and regular").st, "lr");
+    assert.equal(lines.find(l => l.text === "as sr").st, "sr");
+    assert.ok(!("st" in lines.find(l => l.text === "as xl")));
 });
 
 await check("a name is needed, and one someone else in the room has can't be taken", async () => {
