@@ -9,6 +9,9 @@
 //                                          with a new name, or another room)
 //   chat out                               leaves it
 //   chat say <text>                        says a line to the room
+//   chat style <s|l|r|sr|lr|->             the text style its lines go out in
+//                                          (Small or Large, Regular; - for
+//                                          Normal and Bold, the Zone's)
 //   chat report <line id>                  reports someone's line
 //   chat mod <key>                         a moderator's key (CHAT_MOD_KEY)
 //
@@ -25,7 +28,9 @@
 // The page hears, each JSON in base64 UTF-8:
 //
 //   chat log <{room, lines, slow, paused, who, you: {name, muted, mod}}>
-//   chat line <{id, at, name, text, mod} or {id, at, kind, name|text}>
+//   chat line <{id, at, name, text, mod, st} or {id, at, kind, name|text}>
+//                                (st: the sayer's style, only as chat style
+//                                takes it)
 //   chat del <id>, chat clear, chat state <{slow, paused}>
 //   chat who <{names, n}>        who's in the room's chat: names, and all
 //   chat you <{name, muted, mod}>
@@ -55,6 +60,11 @@ import { LOOKALIKES } from "./chat-lookalikes.js";
 import { addressKey } from "./address.js";
 
 export const CHAT_ROOMS = ["nar-shaddaa", "sith-asteroid", "bespin-demo"];
+// The text styles a line may go out in (Antonio, 2026-12-02: players pick
+// their text size and weight "within reason", and everyone sees them): one
+// step smaller or larger than the Zone's 13 px, and Regular instead of Bold.
+// Nothing else is taken, so a changed page can't make a line any bigger.
+export const STYLES = ["s", "l", "r", "sr", "lr"];
 export const KEEP_LINES = 100;
 export const KEEP_MS = 48 * 60 * 60 * 1000;
 export const MAX_TEXT = 400;
@@ -343,6 +353,8 @@ function shown(l) {
         out.text = l.text;
     if (l.mod)
         out.mod = 1;
+    if (l.st)
+        out.st = l.st;
     return out;
 }
 
@@ -530,6 +542,20 @@ export class Chat {
             return this.come(ws, c, rest);
         if (what === "mod" && rest.length === 1)
             return this.modKey(ws, c, rest[0]);
+        // chat style: kept with the page (it may come before chat in), only
+        // a style in STYLES; anything else is the Zone's own.
+        if (what === "style" && rest.length === 1) {
+            const st = STYLES.includes(rest[0]) ? rest[0] : "";
+            if ((c.st || "") !== st) {
+                const next = { ...this.lobby.conn(ws) };
+                if (st)
+                    next.st = st;
+                else
+                    delete next.st;
+                this.lobby.saveConn(ws, next);
+            }
+            return;
+        }
         const m = c.chat;
         if (what === "out") {
             this.left(ws);
@@ -763,7 +789,9 @@ export class Chat {
     }
 
     goOut(ws, m, text, now) {
-        const line = { id: this.newId(), at: now, name: m.name, text, ...(m.mod ? { mod: 1 } : {}), b: m.b, h: m.h };
+        const st = this.lobby.conn(ws).st;
+        const line = { id: this.newId(), at: now, name: m.name, text, ...(m.mod ? { mod: 1 } : {}),
+                       ...(STYLES.includes(st) ? { st } : {}), b: m.b, h: m.h };
         this.keep(m.room, line);
         this.lobby.send(ws, "chat ok");
         this.tell(m.room, this.json("line", shown(line)));
