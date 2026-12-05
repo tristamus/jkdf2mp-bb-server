@@ -150,8 +150,9 @@ PASSWORDS_FOR_OLD_GAMES_UNTIL = "2026-11-09T21:30:00Z"
 # told apart: their kills between a bot and a person taken out of the rows
 # that count (src/ladder.js, redoBots). Another value runs it again; "0" or
 # none is off. On the site since kit 241 (Antonio, 2026-11-30 02:31Z: "Yes,
-# fix past matches"); "2" since Darth_Lilitari was added to BOT_NAMES.
-LADDER_BOTS_REDO = "2"
+# fix past matches"); "2" since Darth_Lilitari was added to BOT_NAMES; "3"
+# when suicides in a match with a bot stopped counting (BOTS_RULE 2, kit 267).
+LADDER_BOTS_REDO = "3"
 # The match record's Discord post (the DISCORD_WEBHOOK secret) is for matches
 # of this many players or more, and links to the match's page here; without
 # MATCH_LINKS, at SITE.
@@ -237,8 +238,9 @@ IMPERIAL_LIST = "lobby.jkjunkie.com"
 IMPERIAL_PINNED = "jk1 162.248.94.121:27960 Coruscant, mots 162.248.94.121:27961 Bespin"
 MATCH_LINKS = "https://beta.jediknight.zone"
 # The matches with bots in them saved before bots were told apart, put right
-# once (src/ladder.js, redoBots); "2" since Darth_Lilitari was added to BOT_NAMES.
-LADDER_BOTS_REDO = "2"
+# once (src/ladder.js, redoBots); "2" since Darth_Lilitari was added to BOT_NAMES;
+# "3" when suicides in a match with a bot stopped counting (BOTS_RULE 2, kit 267).
+LADDER_BOTS_REDO = "3"
 # The room windows' chat (src/chat.js), with its moderator key in the
 # CHAT_MOD_KEY secret (`npx wrangler secret put CHAT_MOD_KEY --env beta`).
 CHAT = "1"

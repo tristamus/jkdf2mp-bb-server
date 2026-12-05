@@ -110,12 +110,18 @@
 // A bot is a player the computer plays (botName: a name that begins with the
 // word "bot"). A person's kills of a bot and a bot's kills of a person don't
 // count for the standings, which are of people against each other: they'd
-// add up to whatever a player cares to play against bots for. A match with
-// bots in it counts like any other otherwise. Its players' rows have the
-// numbers that count (their kills, deaths, best run and kills by kind
-// without those kills; score, place and win as the game had them), the
-// detail marks the bots' slots (detail.bots), and its page shows the game's
-// numbers, which its kills have (playedRows).
+// add up to whatever a player cares to play against bots for. Nor does a
+// suicide in a match with a bot in it (Antonio, 2026-12-05: a death a bot
+// caused shouldn't count against a player's score): the score the standings
+// work out is kills less suicides, so with only the kills of people counted,
+// a match against bots could only take from it, and a fall a bot's push or
+// shot caused is a suicide to the game. A match with bots in it counts like
+// any other otherwise. Its players' rows have the numbers that count (their
+// kills, deaths, best run and kills by kind without those kills, and no
+// suicides; score, place and win as the game had them), the detail marks the
+// bots' slots (detail.bots) and the rule they were counted by (botRule,
+// BOTS_RULE), and its page shows the game's numbers, which its kills have
+// (playedRows).
 //
 // Most matches are played with a mod, which everyone in the room runs (a
 // joiner's game is restarted into the host's, mods.js), so a match has one:
@@ -281,7 +287,8 @@ export function botName(name) {
 // kills by kind (kinds, KINDS), and whether they were in a kill (involved),
 // with the match's first kill's killer (firstBlood, -1 for none). apart(v, k)
 // says a kill of v by k isn't counted: a death all the same, which ends v's
-// run, but neither's kill or death.
+// run, but neither's kill or death. A suicide is asked about as apart(v, v),
+// and then isn't v's suicide or death.
 export function tally(n, kills, apart = null) {
     const stats = Array.from({ length: n }, () => ({ kills: 0, deaths: 0, suicides: 0, streak: 0, run: 0,
                                                      kinds: [0, 0, 0, 0, 0, 0], involved: false }));
@@ -291,11 +298,10 @@ export function tally(n, kills, apart = null) {
         victim.run = 0;
         victim.involved = true;
         const self = k < 0 || k === v;
-        if (!self) {
+        if (!self)
             stats[k].involved = true;
-            if (apart && apart(v, k))
-                continue;
-        }
+        if (apart && apart(v, self ? v : k))
+            continue;
         victim.deaths++;
         if (self) {
             victim.suicides++;
@@ -311,10 +317,16 @@ export function tally(n, kills, apart = null) {
     return { stats, firstBlood };
 }
 
-// Whether a kill between these two of a match's players doesn't count: a bot
-// and a person (bots: whether each is one).
-function botApart(bots) {
-    return (v, k) => !!bots[v] !== !!bots[k];
+// How a match with bots in it is counted (detail.botRule): 1, kits 239 to 266,
+// without the kills between a bot and a person; 2, from kit 267 on, without
+// its suicides too (above).
+export const BOTS_RULE = 2;
+
+// Whether a kill between these two of a match's players doesn't count, by a
+// rule (BOTS_RULE): a bot and a person (bots: whether each is one), and by
+// rule 2, anyone's suicide.
+function botApart(bots, rule = BOTS_RULE) {
+    return (v, k) => (rule >= 2 && v === k) || !!bots[v] !== !!bots[k];
 }
 
 // A match's kills as its detail has them ([secs, victim, killer, kind, games]),
@@ -825,12 +837,11 @@ export function buildRecord(m, why, now) {
                          .sort((a, b) => a.ts - b.ts);
     const confirmed = kills.filter(c => c.by.length >= 2).length;
     // What each did as the game had it (stats), and what of it counts for
-    // the standings (counts): without the kills between a bot and a person.
+    // the standings (counts): without the kills between a bot and a person,
+    // and with a bot in it, without suicides.
     const each = kills.map(c => [c.v, c.k, c.kind]);
     const played = tally(n, each), stats = played.stats;
     const bots = m.players.map(p => botName(p.name));
-    const counts = bots.some(Boolean) ? tally(n, each, botApart(bots)) : played;
-    const firstBlood = counts.firstBlood;
     const host = m.players.findIndex(p => p.seat === 1);
     const secsOf = (p) => Math.round((p.reports ? p.t : Math.max(0, p.seen - p.joined)) / 1000);
     const secs = host >= 0 && m.players[host].reports ? secsOf(m.players[host])
@@ -848,6 +859,9 @@ export function buildRecord(m, why, now) {
     const reporters = kept.filter(i => m.players[i].reports).length;
     if (kept.length < 2 || secs < MIN_SECS || !kills.length)
         return null;
+    // With a bot among its players, what counts (above).
+    const counts = kept.some(i => bots[i]) ? tally(n, each, botApart(bots)) : played;
+    const firstBlood = counts.firstBlood;
 
     const rules = m.rules || { mode: 0, sl: 0, tl: 0 };
     const teams = (rules.mode & MODE_TEAMS) !== 0;
@@ -943,10 +957,13 @@ export function buildRecord(m, why, now) {
         detail.scored = "script";
     if (coop)
         detail.coop = 1;
-    // Its bots: their slots. firstBlood is then the first kill that counts.
+    // Its bots: their slots, and the rule it was counted by. firstBlood is
+    // then the first kill that counts.
     const botSlots = kept.map((i, slot) => bots[i] ? slot : -1).filter(s => s >= 0);
-    if (botSlots.length)
+    if (botSlots.length) {
         detail.bots = botSlots;
+        detail.botRule = BOTS_RULE;
+    }
     // Its players who left it and came back (cameBack): their slots.
     const back = kept.map((i, slot) => m.players[i].back ? slot : -1).filter(s => s >= 0);
     if (back.length)
@@ -1217,17 +1234,19 @@ export async function foldNames(db) {
     return folds;
 }
 
-// The matches saved before bots were told apart as they are now (botName):
-// each match with a bot in it whose detail doesn't name the same bots
-// (detail.bots, none for a match saved before kit 239) gets its players' rows
-// worked out again from its kills as buildRecord now does it (their kills,
-// deaths, best run and kills by kind, without the kills between a bot and a
-// person), and its detail the bots' slots and the first kill that counts. A
-// match whose kills don't add up to its rows as they are is left as it is.
-// Run once for a lobby when LADDER_BOTS_REDO is "1", and again for another
-// value (Ladder.redoBots), as when a name is added to BOT_NAMES. Returns the
-// matches it changed, [[id, [bot slots]], ...]. Each match keeps its kills,
-// which tally adds up to its rows as they were.
+// The matches saved before bots were told apart and counted as they are now
+// (botName, BOTS_RULE): each match with a bot in it whose detail doesn't name
+// the same bots (detail.bots, none for a match saved before kit 239) or the
+// same rule (detail.botRule, none for one saved by kits 239 to 266, which is
+// rule 1) gets its players' rows worked out again from its kills as
+// buildRecord now does it (their kills, deaths, suicides, best run and kills
+// by kind, without the kills between a bot and a person and without
+// suicides), and its detail the bots' slots, the rule and the first kill that
+// counts. A match whose kills don't add up to its rows as they are is left as
+// it is. Run once for a lobby when LADDER_BOTS_REDO is "1", and again for
+// another value (Ladder.redoBots), as when a name is added to BOT_NAMES or
+// the rule changes. Returns the matches it changed, [[id, [bot slots]], ...].
+// Each match keeps its kills, which tally adds up to its rows as they were.
 export async function redoBots(db) {
     const found = (await db.prepare(
         `SELECT match_id, slot, name, kills, deaths, suicides, streak FROM match_players
@@ -1258,26 +1277,28 @@ export async function redoBots(db) {
             continue;
         // The bots it was saved with, or last put right with.
         const was = Array.isArray(detail.bots) ? detail.bots.filter(s => Number.isInteger(s) && s >= 0 && s < n) : [];
-        if (was.length === slots.length && was.every(s => bots[s]))
+        const wasRule = Number.isInteger(detail.botRule) ? detail.botRule : 1;
+        if (was.length === slots.length && was.every(s => bots[s]) && (!slots.length || wasRule === BOTS_RULE))
             continue;
         const wasBot = rows.map((r, slot) => was.includes(slot));
         const kills = detailKills(detail, n);
-        const before = tally(n, kills, was.length ? botApart(wasBot) : null).stats;
+        const before = tally(n, kills, was.length ? botApart(wasBot, wasRule) : null).stats;
         if (rows.some((r, i) => ["kills", "deaths", "suicides", "streak"].some(k => r[k] !== before[i][k]))) {
             console.log(`ladder: match ${id} has bots, but its kills don't add up to its rows: left as it is`);
             continue;
         }
         const { stats, firstBlood } = tally(n, kills, slots.length ? botApart(bots) : null);
         const statements = stats.map((s, slot) => db.prepare(
-            "UPDATE match_players SET kills = ?, deaths = ?, streak = ?, kinds = ? WHERE match_id = ? AND slot = ?")
-            .bind(s.kills, s.deaths, s.streak, JSON.stringify(s.kinds.slice(1)), id, slot));
-        const { bots: _, ...rest } = detail;
+            "UPDATE match_players SET kills = ?, deaths = ?, suicides = ?, streak = ?, kinds = ? WHERE match_id = ? AND slot = ?")
+            .bind(s.kills, s.deaths, s.suicides, s.streak, JSON.stringify(s.kinds.slice(1)), id, slot));
+        const { bots: _, botRule: __, ...rest } = detail;
         statements.push(db.prepare("UPDATE matches SET detail = ? WHERE id = ?")
-            .bind(JSON.stringify(slots.length ? { ...rest, firstBlood, bots: slots } : { ...rest, firstBlood }), id));
+            .bind(JSON.stringify(slots.length ? { ...rest, firstBlood, bots: slots, botRule: BOTS_RULE } : { ...rest, firstBlood }), id));
         await db.batch(statements);
         done.push([id, slots]);
         console.log(`ladder: match ${id}: the kills between its bots (slots ${slots.join(", ") || "none"}) and its people ` +
-                    `taken out of its rows (before: ${was.join(", ") || "none"})`);
+                    `${slots.length ? "and its suicides " : ""}taken out of its rows (before: ${was.join(", ") || "none"}` +
+                    `${was.length ? `, rule ${wasRule}` : ""})`);
     }
     if (done.length)
         await db.prepare("DELETE FROM ladder_cache").run();
