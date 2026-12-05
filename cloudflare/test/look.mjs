@@ -196,6 +196,42 @@ await check("look on its own, another room, closing and a restart", async () => 
     assert.deepEqual([s.online, s.lobby], [0, []], "a page that closes is gone at once");
 });
 
+await check("with STATUS_MIN_MS, changes close together go out as one status, and look still comes after its status", async () => {
+    const w = await new World({ STATUS_MIN_MS: "200" }).start();
+    const other = await w.page();
+    const p = await w.page();
+    heard(other);
+    p.take();
+    // The pages' first status went out just now: past STATUS_MIN_MS since,
+    // the first change goes at once; the next ones wait and go out together.
+    await new Promise(r => setTimeout(r, 250));
+    const g1 = await w.connect();
+    await w.say(g1, `hello jk1 ${b64("Boc")}`);
+    assert.equal(heard(other).length, 1, "the first change at once");
+    for (const name of ["Dash_R", "Kyle", "Maw"]) {
+        const g = await w.connect();
+        await w.say(g, `hello jk1 ${b64(name)}`);
+    }
+    assert.equal(heard(other).length, 0, "the next ones wait");
+    // A page that says look meanwhile has the newest status first, then looking.
+    heard(p);
+    await w.say(p, `look jk1 ${b64("Rogue Nine")}`);
+    const out = p.take();
+    const at = out.findIndex(l => l.startsWith("status "));
+    assert.ok(at >= 0, "the page that said look hears the status at once");
+    assert.deepEqual(statusOf(out[at]).lobby, ["Boc", "Dash_R", "Kyle", "Maw", "Rogue Nine"]);
+    assert.deepEqual(out.slice(at + 1), [`looking jk1 ${b64("Rogue Nine")}`], "then looking, last");
+    // A page that comes meanwhile gets the newest status at once.
+    const late = await w.page();
+    assert.deepEqual(heard(late).pop().lobby, ["Boc", "Dash_R", "Kyle", "Maw", "Rogue Nine"]);
+    assert.equal(heard(other).length, 0, "the others still wait");
+    await new Promise(r => setTimeout(r, 300));
+    const got = heard(other);
+    assert.equal(got.length, 1, "then one status with all of it");
+    assert.deepEqual(got[0].lobby, ["Boc", "Dash_R", "Kyle", "Maw", "Rogue Nine"]);
+    assert.equal(heard(p).length, 1, "the page that said look gets it again with the rest");
+});
+
 await check("only a page watching the lobby can say look, and only as it should", async () => {
     const w = await new World().start();
     const ws = await w.connect();

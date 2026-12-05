@@ -164,6 +164,11 @@ LEVELS_FETCH = "0"
 # moderators' keys are the CHAT_MOD_KEY secret (comma separated for more than
 # one).
 CHAT = "1"
+# The fewest ms between two statuses (the live counts, rooms and scores) sent
+# to every page watching the lobby: changes in between go out together, once
+# that has passed (src/lobby.js, statusChanged). Unset or "0" sends each change
+# at once. "1000" since kit 266 (crowds from an email blast, 2026-12-05).
+STATUS_MIN_MS = "1000"
 
 # A test address with its own lobby: `npx wrangler deploy --env beta` makes a
 # separate Worker, jkdf2mp-beta, on beta.jediknight.zone. A netcode or lobby
@@ -237,6 +242,8 @@ LADDER_BOTS_REDO = "2"
 # The room windows' chat (src/chat.js), with its moderator key in the
 # CHAT_MOD_KEY secret (`npx wrangler secret put CHAT_MOD_KEY --env beta`).
 CHAT = "1"
+# As on the site (src/lobby.js, statusChanged).
+STATUS_MIN_MS = "1000"
 # "0" stops the Level Library's job; LEVELS_MAX_GB is how much it copies
 # before it stops (no cap when it isn't set).
 # LEVELS_FETCH = "0"

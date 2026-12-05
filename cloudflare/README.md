@@ -285,6 +285,15 @@ name), and whether it can count for the standings. A game with a password has th
 clock only. The status carries the lobby's clock as it's sent (`now`), for the page to show times
 by. The room windows show it in a game's Info and as a line on its table.
 
+Every one of those reports changes the status, and each change goes to every page watching the
+lobby, so with many matches at once each page would get several statuses a second, each listing
+every room (a load test on beta, 2026-12-05: 64 rooms at 25 changes a second took a test browser's
+landing page from 60 to 14 frames a second). `STATUS_MIN_MS` (`wrangler.toml`, "1000" since kit 266)
+is the fewest milliseconds between two statuses to all the watching pages: changes in between wait
+and go out together, as the newest status, once that has passed. A page that starts watching, or
+says `look`, gets the newest status at once. Unset or "0" sends each change at once, as before.
+`node test/look.mjs` checks it.
+
 A player who leaves a match and comes back to it from the same browser (a reload, a lost
 connection, leaving and joining again) gets a new seat, so the lobby first has them as two players
 with one key. When their games were never in the match at the same time, going by when each

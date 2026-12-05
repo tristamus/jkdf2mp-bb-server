@@ -144,6 +144,14 @@ const MAX_NAME_B64 = 128;
 const MAX_NAME = 15;
 const MAX_STATUS_GAMES = 64;
 const MAX_STATUS_NAMES = 64;
+// The fewest ms between two statuses sent to all the watching pages, from the
+// STATUS_MIN_MS var; 0 (unset) sends each change at once. Every report of
+// every match in every room changes the status (its live scores), and each
+// change goes to every page watching, so with many matches a page would get
+// several big statuses a second: the changes in between are sent together,
+// as one status, once that long has passed since the last (sendStatus).
+// A page that comes, or says look, still gets the newest status at once.
+const STATUS_MAX_MIN_MS = 10 * 1000;
 // Control and invisible characters (bidi overrides among them) never reach a page.
 const HIDDEN_RE = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
 // How often to log message counts, to see a match against the free plan's
@@ -614,6 +622,13 @@ export class Lobby extends DurableObject {
         this.alarmAt = null;      // when the next sweep for quiet connections runs
         this.nextRoom = 1;
         this.lastStatus = null;   // the status the watchers have
+        // The fewest ms between statuses to all watchers (STATUS_MIN_MS, at
+        // most STATUS_MAX_MIN_MS), when the last went out (sendStatus), and
+        // the timer for the next while one waits.
+        const minMs = Number(env.STATUS_MIN_MS);
+        this.statusMinMs = Number.isFinite(minMs) && minMs > 0 ? Math.min(minMs, STATUS_MAX_MIN_MS) : 0;
+        this.lastStatusAt = 0;
+        this.statusTimer = null;
         this.stats = this.newStats(Date.now());
         this.ladder = new Ladder(this);
         // The room chat (src/chat.js), on where CHAT is "1".
@@ -1525,10 +1540,28 @@ export class Lobby extends DurableObject {
     }
 
     // After anything that can change the counts: tells the watching pages,
-    // unless they already have this status.
+    // unless they already have this status. With STATUS_MIN_MS, not sooner
+    // than that after the last status: a change before then waits for a timer
+    // that sends whatever the status is by then.
     statusChanged() {
         this.feeds();
         this.watchersTell();
+        if (this.statusMinMs) {
+            if (this.statusTimer)
+                return;
+            const wait = this.lastStatusAt + this.statusMinMs - Date.now();
+            if (wait > 0) {
+                this.statusTimer = setTimeout(() => {
+                    this.statusTimer = null;
+                    this.sendStatus();
+                }, wait);
+                return;
+            }
+        }
+        this.sendStatus();
+    }
+
+    sendStatus() {
         const watchers = this.watchers();
         if (!watchers.length) {
             this.lastStatus = null;
@@ -1538,6 +1571,7 @@ export class Lobby extends DurableObject {
         if (status === this.lastStatus)
             return;
         this.lastStatus = status;
+        this.lastStatusAt = Date.now();
         const line = this.statusLine(status);
         for (const w of watchers)
             this.send(w, line);
@@ -1546,13 +1580,15 @@ export class Lobby extends DurableObject {
     watch(ws) {
         const status = this.status();
         const line = this.statusLine(status);
-        if (status === this.lastStatus) {
+        // The others get a status that's waiting when its timer goes.
+        if (status === this.lastStatus || this.statusTimer) {
             this.send(ws, line);
             return;
         }
         // A new status here means the lobby just woke up or this is the first
         // page watching: any others may not have it either.
         this.lastStatus = status;
+        this.lastStatusAt = Date.now();
         for (const w of this.watchers())
             this.send(w, line);
     }
@@ -1566,6 +1602,9 @@ export class Lobby extends DurableObject {
         if ((c.look || "") !== game || (c.lookName || null) !== name) {
             this.saveConn(ws, { ...c, look: game, lookName: name });
             this.statusChanged();
+            // A status that waits (STATUS_MIN_MS): this page has it now.
+            if (this.statusTimer)
+                this.send(ws, this.statusLine(this.status()));
         }
         this.send(ws, game ? "looking " + game + (name ? " " + base64Utf8(name) : "") : "looking off");
     }
