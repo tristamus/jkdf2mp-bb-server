@@ -566,7 +566,7 @@ export async function matchPage(db, id, viewerHash, opts = {}) {
     const bots = played ? detail.bots.map(s => bySlot.get(s)).filter(n => typeof n === "string").map(esc) : [];
     const botNote = bots.length ? `<p class="sub own">${bots.length > 1 ? bots.slice(0, -1).join(", ") + " and " + bots.at(-1) : bots[0]}
         ${bots.length > 1 ? "are bots" : "is a bot"}. The scoreboard above is the game's, but kills between a bot and a player
-        don't count for anyone's standings.</p>` : "";
+        don't count for anyone's standings${detail.botRule >= 2 ? ", and nor do suicides" : ""}.</p>` : "";
 
     // Highlights: each only when there's something to say, and with every
     // player who shares it. spare: how many more any player might have that
@@ -931,7 +931,7 @@ function tabs(label, items, current) {
 
 const HOW_COUNTED = `Only matches that count are added up: two minutes or longer, reported by two games or more, with no password,
           not scored by their level's own script, and not on a co-op level. Kills between a bot (a player whose name begins with
-          "Bot", or one known to be a bot) and a person don't count. A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
+          "Bot", or one known to be a bot) and a person don't count, and nor do suicides in a match with a bot in it. A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
 
 // GET /players
 export async function playersPage(db, url, viewerHash, now) {
