@@ -21,7 +21,7 @@ export async function resolve(specifier, context, next) {
 const { FakeStorage, FakeCtx } = await import("./cfstub.mjs");
 const { Lobby } = await import("../src/lobby.js");
 const chat = await import("../src/chat.js");
-const { linkish, chatText, chatName, KEEP_LINES, KEEP_MS, BURST, REFILL_MS, SAME_MS, SLOW_MS, COOL_MS, FLOOD_REFUSED,
+const { linkish, chatText, chatName, noticeText, NOTICE_MAX, NOTICE_LINES, KEEP_LINES, KEEP_MS, BURST, REFILL_MS, SAME_MS, SLOW_MS, COOL_MS, FLOOD_REFUSED,
         SHOWS_MAX, REPORTS_PER_HOUR, LONG_MAX, LONG_MS, ROOM_MAX, AUTO_SLOW_MS, AUTO_PAUSE_MS, NAMES_MAX, OPS_MAX,
         OPS_OFF_MS, STYLES } = chat;
 
@@ -346,8 +346,8 @@ await check("a moderator's key: a wrong one is turned down, a few at most", asyn
     b.take();
     await w.say(b, "chat mod " + b64(KEY));
     const out = chatOf(b.take());
-    assert.deepEqual(out[0], ["you", { name: "Rogue_Nine", muted: 0, mod: 1 }]);
-    assert.deepEqual(out[1], ["mods", { mutes: [], reports: [] }]);
+    assert.deepEqual(out[0], ["you", { name: "Rogue_Nine", muted: 0, mod: 1, owner: 1 }], "the only key is the owner's");
+    assert.deepEqual(out[1], ["mods", { mutes: [], reports: [], notice: { on: false, text: "", every: false, v: 0, at: 0 } }]);
     // Its lines carry the tag, and it isn't held to the limits.
     for (let i = 0; i < BURST + 3; i++)
         assert.deepEqual(refused(await w.talk(b, "mod " + i)), []);
@@ -514,7 +514,7 @@ await check("names: no web address or Enter line for one, nothing invisible, few
     const w = await new World().start();
     const there = await w.in("Kyle_K");
     there.take();
-    for (const name of ["jkcheats.com", "jkcheats dot gg", "(Enter)> Bob", "( exit )"]) {
+    for (const name of ["jkcheats.com", "jkcheats dot gg", "(Enter)> Bob", "( exit )", "Announcement", "Ann0uncements"]) {
         const p = await w.in(name);
         const out = chatOf(p.take());
         assert.equal(out.find(([op]) => op === "log")[1].you.name, "", "in without a name: " + name);
@@ -736,6 +736,94 @@ await check("a page sending chat messages nonstop isn't listened to for a minute
     for (let i = 0; i < OPS_MAX + 5; i++)
         await w.say(mod, "chat say " + b64("mod line " + i));
     assert.equal(chatOf(mod.take()).filter(([op]) => op === "ok").length, OPS_MAX + 5);
+});
+
+// The announcement (Antonio, 2026-12-06): the site owner's key (the first in
+// CHAT_MOD_KEY) sets it; only a page coming into a room gets it, in its log.
+await check("the announcement: only the owner's key sets it, only a page coming in gets it, kept through a restart", async () => {
+    const KEY2 = "fedcba9876543210fedcba9876543210";
+    const w = await new World({ CHAT_MOD_KEY: KEY + "," + KEY2 }).start();
+    const owner = await w.in("Tristamus", { ip: "198.51.100.200" });
+    await w.say(owner, "chat mod " + b64(KEY));
+    let got = chatOf(owner.take());
+    assert.deepEqual(got.find(([op]) => op === "you")[1], { name: "Tristamus", muted: 0, mod: 1, owner: 1 });
+    assert.deepEqual(got.find(([op]) => op === "mods")[1].notice, { on: false, text: "", every: false, v: 0, at: 0 });
+    const other = await w.in("Helper", { ip: "198.51.100.201" });
+    await w.say(other, "chat mod " + b64(KEY2));
+    assert.deepEqual(chatOf(other.take()).find(([op]) => op === "you")[1], { name: "Helper", muted: 0, mod: 1 }, "another key isn't the owner's");
+    const player = await w.in("Kyle_K", { ip: "198.51.100.202" });
+    await sleep(40);
+    player.take();
+    owner.take();
+    other.take();
+    const set = v => "chat notice " + b64(JSON.stringify(v));
+    const text = "Welcome to jediknight.zone! Start with the [Steam guide](https://steamcommunity.com/sharedfiles/filedetails/?id=3843366345).\n" +
+                 "Find players on Discord: https://discord.gg/gdjhdcHgyX";
+    // Another moderator, and a player, can't set it.
+    await w.say(other, set({ on: true, text: "hi", every: true }));
+    assert.deepEqual(refused(other.take()), ["notice"]);
+    await w.say(player, set({ on: true, text: "hi", every: true }));
+    assert.deepEqual(player.take(), [], "a player's is ignored");
+    // The owner's is kept and goes to the moderators' lists.
+    await w.say(owner, set({ on: true, text, every: false }));
+    const n1 = chatOf(owner.take()).find(([op]) => op === "mods")[1].notice;
+    assert.equal(n1.on, true);
+    assert.equal(n1.text, text);
+    assert.equal(n1.every, false);
+    assert.ok(n1.v > 0 && n1.at > 0);
+    assert.deepEqual(chatOf(other.take()).find(([op]) => op === "mods")[1].notice, n1, "other moderators see it");
+    await sleep(40);
+    assert.deepEqual(chatOf(player.take()).filter(([op]) => op === "log" || op === "line"), [], "nothing to those already in");
+    // A page coming in gets it in its log; a page that only changes its name doesn't.
+    const comer = await w.in("Rogue_Nine", { ip: "198.51.100.203" });
+    got = chatOf(comer.take());
+    assert.deepEqual(got.find(([op]) => op === "log")[1].notice, { v: n1.v, text, every: 0 });
+    assert.ok(!got.find(([op]) => op === "log")[1].lines.some(l => (l.text || "").includes("Welcome")), "not one of the room's lines");
+    await w.say(comer, `chat in nar-shaddaa ${comer.bid} ${b64("Rogue_Ten")}`);
+    assert.ok(!chatOf(comer.take()).some(([op]) => op === "log"), "a new name in the same room: no log");
+    await w.say(comer, `chat in sith-asteroid ${comer.bid} ${b64("Rogue_Ten")}`);
+    assert.equal(chatOf(comer.take()).find(([op]) => op === "log")[1].notice.v, n1.v, "another room: in its log too");
+    // Every time; on and every keep its version; a small fix too; new words don't.
+    await w.say(owner, set({ on: true, text, every: true }));
+    const n2 = chatOf(owner.take()).find(([op]) => op === "mods")[1].notice;
+    assert.equal(n2.v, n1.v);
+    assert.equal(n2.every, true);
+    await w.say(owner, set({ on: true, text: text.replace("Welcome", "Welcome back"), every: true, fix: true }));
+    const n3 = chatOf(owner.take()).find(([op]) => op === "mods")[1].notice;
+    assert.equal(n3.v, n1.v, "a small fix keeps it");
+    await w.say(owner, set({ on: true, text: "Game night Friday!", every: false }));
+    const n4 = chatOf(owner.take()).find(([op]) => op === "mods")[1].notice;
+    assert.ok(n4.v > n1.v, "new words: a new one");
+    // Kept through a restart (a deploy).
+    const w2 = await new World(w.env, w.storage).start();
+    const late = await w2.in("Late", { ip: "198.51.100.204" });
+    assert.deepEqual(chatOf(late.take()).find(([op]) => op === "log")[1].notice, { v: n4.v, text: "Game night Friday!", every: 0 });
+    // Off: in no log.
+    await w.say(owner, set({ on: false, text: "Game night Friday!", every: false }));
+    assert.equal(chatOf(owner.take()).find(([op]) => op === "mods")[1].notice.v, n4.v);
+    const after = await w.in("After", { ip: "198.51.100.205" });
+    assert.ok(!("notice" in chatOf(after.take()).find(([op]) => op === "log")[1]));
+    // Empty words: off whatever on says.
+    await w.say(owner, set({ on: true, text: "  \n ", every: false }));
+    assert.equal(chatOf(owner.take()).find(([op]) => op === "mods")[1].notice.on, false);
+    // Players' lines still can't have links.
+    later(REFILL_MS * 4);
+    assert.deepEqual(refused(await w.talk(player, "https://discord.gg/gdjhdcHgyX")), ["link"]);
+});
+
+await check("the announcement's text: at most " + NOTICE_LINES + " lines and " + NOTICE_MAX + " characters, nothing invisible", async () => {
+    assert.equal(noticeText("  hi​  there \r\n\r\n\r\nsecond  \n\n"), "hi there\n\nsecond");
+    assert.equal(noticeText("a‮b"), "ab");
+    assert.equal(noticeText(["1", "2", "3", "4", "5", "6"].join("\n")), "1\n2\n3\n4\n5\n6");
+    assert.equal(noticeText(["1", "2", "3", "4", "5", "6", "7"].join("\n")), null);
+    assert.equal(noticeText("x".repeat(NOTICE_MAX)), "x".repeat(NOTICE_MAX));
+    assert.equal(noticeText("x".repeat(NOTICE_MAX + 1)), null);
+    assert.equal(noticeText(7), null);
+    const { w, mod } = await modWorld();
+    await w.say(mod, "chat notice " + b64(JSON.stringify({ on: true, text: "x".repeat(NOTICE_MAX + 1) })));
+    assert.deepEqual(refused(mod.take()), ["notice"]);
+    await w.say(mod, "chat notice " + b64("not json"));
+    assert.deepEqual(refused(mod.take()), ["notice"]);
 });
 
 Date.now = realNow;
