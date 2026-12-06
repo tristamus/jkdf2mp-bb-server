@@ -25,9 +25,17 @@
 //   chat pause on|off           only moderators talk
 //   chat dismiss <report id>
 //
+// and the site owner's (the first key in CHAT_MOD_KEY):
+//
+//   chat notice <{on, text, every, fix}>   the announcement (JSON in base64
+//                                          UTF-8); fix: a small fix, so
+//                                          those who saw it don't again
+//
 // The page hears, each JSON in base64 UTF-8:
 //
-//   chat log <{room, lines, slow, paused, who, you: {name, muted, mod}}>
+//   chat log <{room, lines, slow, paused, who, you: {name, muted, mod, owner}, notice}>
+//                                (notice: {v, text, every} while it's on, only
+//                                in the log a page gets as it comes in)
 //   chat line <{id, at, name, text, mod, st} or {id, at, kind, name|text}>
 //                                (st: the sayer's style, only as chat style
 //                                takes it)
@@ -40,9 +48,13 @@
 //                                empty, room; badname for a name it didn't
 //                                take (a web address, or "(Enter)..."); crowd
 //                                for one past NAMES_MAX from its address in
-//                                the room; mod for a key it didn't take
+//                                the room; mod for a key it didn't take;
+//                                notice for an announcement it didn't take
+//                                (too long, too many lines, not the owner's)
 //   chat reported <line id>
-//   chat mods <{mutes, reports}> a moderator's lists, whenever they change
+//   chat mods <{mutes, reports, notice}>   a moderator's lists and the
+//                                announcement ({on, text, every, v, at}),
+//                                whenever they change
 //
 // Antonio's rules: nothing older than KEEP_MS (48 hours) and at most
 // KEEP_LINES a room is kept, in the lobby's own storage; no web address in
@@ -54,6 +66,14 @@
 // browser's address, so another tab or browser on it doesn't get more. A
 // mute covers the name, the browser and the address its line came from, in
 // all three rooms. Addresses are only kept as a salted hash.
+//
+// The announcement (Antonio, 2026-12-06): a message the site owner writes,
+// links allowed (the only place they are; the page makes links of http and
+// https addresses alone), that only the person coming into a room sees, in
+// the log their page gets then: never sent to the room, never kept in its
+// lines. The page shows it the first time that browser comes into any room,
+// or every time, as the owner picks; changed words count as a new one unless
+// they're a small fix. "Announcement" can't be a name in the chat.
 
 import { TLDS, TLDS_IDN } from "./chat-tlds.js";
 import { LOOKALIKES } from "./chat-lookalikes.js";
@@ -71,6 +91,10 @@ export const MAX_TEXT = 400;
 const MAX_TEXT_B64 = 4 * 1024;
 const MAX_NAME = 15;
 const MAX_NAME_B64 = 128;
+// The announcement: at most NOTICE_MAX characters on NOTICE_LINES lines.
+export const NOTICE_MAX = 500;
+export const NOTICE_LINES = 6;
+const MAX_NOTICE_B64 = 8 * 1024;
 // Up to BURST lines at once, then one more every REFILL_MS.
 export const BURST = 4;
 export const REFILL_MS = 3000;
@@ -177,7 +201,27 @@ export function chatName(text) {
 // A name the chat doesn't take: a web address, or one that starts as the
 // chat's Enter and Exit lines do.
 export function badName(name) {
-    return /^\(\s*(?:enter|exit)\s*\)/i.test(name) || linkish(name);
+    return /^\(\s*(?:enter|exit)\s*\)/i.test(name) || linkish(name) ||
+        readings(name).some(([t]) => /^announcements?$/.test(t.replace(/[0-9@$]/g, ch => LEET[ch] || ch).replace(/[^a-z]/g, "")));
+}
+
+// The announcement's text as it's kept: lines without invisible characters,
+// blanks as one space, few accents, at most one empty line in a row and none
+// at either end; null if it's over NOTICE_LINES lines or NOTICE_MAX
+// characters ("" for nothing).
+export function noticeText(text) {
+    if (typeof text !== "string")
+        return null;
+    const out = [];
+    for (const l of text.normalize("NFC").replace(/\r\n?/g, "\n").split("\n")) {
+        const line = fewMarks(l.replace(HIDDEN_RE, "").replace(BLANK_RE, " ").trim());
+        if (line || (out.length && out.at(-1)))
+            out.push(line);
+    }
+    while (out.length && !out.at(-1))
+        out.pop();
+    const t = out.join("\n");
+    return out.length > NOTICE_LINES || Array.from(t).length > NOTICE_MAX ? null : t;
 }
 
 // A line's text as it goes out: at most two lines, runs of blanks as one
@@ -370,6 +414,8 @@ export class Chat {
         this.reports = new Map();   // id -> {id, at, room, line: {id, name, text}, by, rh, an, ab, ah}
         this.lastId = 0;
         this.salt = "";
+        // The announcement: v changes with its words (not for a small fix).
+        this.notice = { on: false, text: "", every: false, v: 0, at: 0 };
         // In memory only, so it starts over when the object is evicted:
         this.buckets = new Map();   // address -> {tokens, at, said: [{t, at}], lines: [at], refused: [at], cool, cooled, last}
         this.roomLines = new Map(); // room -> [at] of its lines lately, not a moderator's
@@ -428,6 +474,9 @@ export class Chat {
             if (this.state.has(room))
                 this.state.set(room, { slow: !!s.slow, paused: !!s.paused, autoSlow: s.autoSlow || 0, autoPause: s.autoPause || 0 });
         }
+        const n = await this.store().get("chat:notice");
+        if (n && typeof n.text === "string")
+            this.notice = { on: !!n.on, text: n.text, every: !!n.every, v: Number(n.v) || 0, at: Number(n.at) || 0 };
         for (const room of CHAT_ROOMS)
             this.trim(room);
         this.endAuto(now);
@@ -504,7 +553,10 @@ export class Chat {
     }
 
     you(m) {
-        return { name: m.name || "", muted: m.mod ? 0 : this.muteOf(m), mod: m.mod ? 1 : 0 };
+        const out = { name: m.name || "", muted: m.mod ? 0 : this.muteOf(m), mod: m.mod ? 1 : 0 };
+        if (m.mod && m.owner)
+            out.owner = 1;
+        return out;
     }
 
     // A page past OPS_MAX chat messages in OPS_MS: true, and it hears once
@@ -569,6 +621,8 @@ export class Chat {
             return this.report(ws, m, Number(rest[0]));
         if (!m.mod)
             return;
+        if (what === "notice" && rest.length === 1)
+            return this.setNotice(ws, m, rest[0]);
         if (what === "mute" && rest.length === 2 && MUTE_SECS.includes(Number(rest[0])))
             return this.mute(ws, m, Number(rest[0]), rest[1]);
         if (what === "unmute" && rest.length === 1 && LINE_ID_RE.test(rest[0]))
@@ -622,10 +676,17 @@ export class Chat {
         if (was && !sameRoom)
             this.left(ws);
         const m = { room, b, h, name, mod: !!(was && was.mod) };
+        if (was && was.mod && was.owner)
+            m.owner = true;
         this.lobby.saveConn(ws, { ...this.lobby.conn(ws), chat: m });
         if (!sameRoom) {
             const lines = this.lines.get(room).map(shown);
-            this.lobby.send(ws, this.json("log", { room, lines, ...this.shownState(room), who: this.who(room), you: this.you(m) }));
+            const log = { room, lines, ...this.shownState(room), who: this.who(room), you: this.you(m) };
+            // The announcement, for this page alone (it decides whether it
+            // shows: the first time on that browser, or every time).
+            if (this.notice.on && this.notice.text)
+                log.notice = { v: this.notice.v, text: this.notice.text, every: this.notice.every ? 1 : 0 };
+            this.lobby.send(ws, this.json("log", log));
         } else {
             this.lobby.send(ws, this.json("you", this.you(m)));
         }
@@ -1012,6 +1073,25 @@ export class Chat {
                                           (on ? "A moderator paused the chat." : "The chat is open again."));
     }
 
+    // chat notice <{on, text, every, fix}>: the announcement, from the site
+    // owner's page. Kept in the lobby's storage, so it lasts through deploys.
+    setNotice(ws, m, b64) {
+        let v = null;
+        try {
+            v = JSON.parse(fromB64(b64, MAX_NOTICE_B64));
+        } catch (e) {}
+        const text = m.owner && v && typeof v === "object" ? noticeText(v.text) : null;
+        if (text === null) {
+            this.lobby.send(ws, "chat no notice");
+            return;
+        }
+        const was = this.notice;
+        const fresh = text !== was.text && !(v.fix && was.v);
+        this.notice = { on: !!v.on && !!text, text, every: !!v.every, v: fresh || !was.v ? this.newId() : was.v, at: Date.now() };
+        this.store().put("chat:notice", this.notice);
+        this.tellMods();
+    }
+
     // Everyone hears whether they're muted now.
     tellYou() {
         for (const [ws, c] of this.lobby.conns) {
@@ -1027,6 +1107,7 @@ export class Chat {
                 .map(x => ({ id: x.id, name: x.name, until: x.until, by: x.by })),
             reports: [...this.reports.values()].sort((a, b) => b.at - a.at)
                 .map(r => ({ id: r.id, at: r.at, room: r.room, line: r.line.id, name: r.line.name, text: r.line.text, by: r.by })),
+            notice: { ...this.notice },
         };
     }
 
@@ -1055,9 +1136,12 @@ export class Chat {
             return;
         }
         const given = await sha256Hex(key);
-        let ok = false;
-        for (const k of keys)
-            ok = sameText(given, await sha256Hex(k)) || ok;
+        let ok = false, owner = false;
+        for (let i = 0; i < keys.length; i++) {
+            const same = sameText(given, await sha256Hex(keys[i]));
+            ok = same || ok;
+            owner = (same && i === 0) || owner;
+        }
         if (!ok) {
             tries.push(now);
             this.modTries.set(m.h, tries);
@@ -1067,7 +1151,10 @@ export class Chat {
         const cur = this.lobby.conn(ws).chat;
         if (!cur)
             return;
+        // The first key is the site owner's: only it changes the announcement.
         const mm = { ...cur, mod: true };
+        if (owner)
+            mm.owner = true;
         this.lobby.saveConn(ws, { ...this.lobby.conn(ws), chat: mm });
         this.lobby.send(ws, this.json("you", this.you(mm)));
         this.lobby.send(ws, this.json("mods", this.mods()));
