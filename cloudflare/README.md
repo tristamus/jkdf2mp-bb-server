@@ -271,8 +271,8 @@ when the level ends writes the match to D1: one row for the match, one for each 
 kills in order. It keeps how many games reported and how many kills two games or more saw, and
 marks a match `counted` when it ran two minutes, two games or more reported it, nine in ten of its
 kills were seen by two games, it had no password, no two of its players had the same browser key,
-its level's script didn't keep the score, and its level isn't a co-op level (both below). The
-standings add up only the matches that are `counted`.
+its level's script didn't keep the score, its level isn't a co-op level, and no bot was in it (all
+below). The standings add up only the matches that are `counted` and have no bot in them.
 
 The same reports show a match while it's played. Each game in the status the landing page watches
 has `live` (`liveView` in `src/ladder.js`) from its host's first report of the level until two
@@ -363,21 +363,30 @@ A bot is a player the computer plays: one whose name begins with the word "bot",
 after any marks (`botName` in `src/ladder.js`: Bot_Red, BOT-7, bot 2, [Bot] Red and BotRed are bots;
 Bothan, Botox, Robot and Red_Bot aren't), or one of `BOT_NAMES`, bots not called bot, by name in
 any case (Darth_Lilitari, Antonio 2026-11-30). The bots that have played here come from another
-build of the game, which names them `Bot_` and a name. A person's kills of a bot and a bot's kills of a person
-don't count for the standings (Antonio, 2026-11-30: players were adding to their records against
-bots). Nor does anyone's suicide in a match with a bot in it (Antonio, 2026-12-05: a death a bot
-caused shouldn't count against a player's score): the standings work a score out as kills less
-suicides, so with the kills of bots left out, a match against bots could only take from it, and a
-fall a bot's push caused is a suicide to the game. A match with bots in it counts like any other
-otherwise. Its players' rows have the numbers that count: their kills, deaths, best run and kills
-by kind without those kills (a death to a bot still ends a run), no suicides, and their score,
-place and win as the game had them. Its detail has the bots' slots (`bots`) and the rule it was
-counted by (`botRule`: none or 1 for kits 239 to 266, which counted suicides; 2 from kit 267 on),
-and `firstBlood` is the first kill that counts. Its page, its
-line on a player's page and its Discord post show the game's numbers, every kill counted, which its
-kills add up to again (`playedRows`), with a sentence under the scoreboard that names its bots. A
-player's rivals leave out the kills between a bot and a person. The bots seen so far sent no browser
-key, so they have no record and aren't in the standings.
+build of the game, which names them `Bot_` and a name.
+
+A match with a bot in it, even one, doesn't count at all (Antonio, 2026-12-07: "If their is even 1
+bot in a match, do not count it in leaderboards, standings or matches, for both JK and MotS"). A bot
+among the players who sat in its room during it is enough. It's saved like any other match, with
+`counted` 0 and the slots of its bots among its players in its detail (`bots`; `[]` when the bots in
+its room weren't among its players), and the pages leave every match whose detail has `bots` out of
+the standings, their numbers of matches, the lists of matches (the landing page's, `/matches`, a
+match page's side list) and a player's page (`NO_BOTS` in `src/ladder-pages.js`). That takes out the
+matches saved before the rule too, whose `counted` is still 1, without changing D1: their detail
+already names their bots (`redoBots` below). Its own page is still there for a link to it, and says
+under the scoreboard that it has a bot in it and doesn't count. While it's played, a room window says
+it doesn't count (`liveView`'s `nocount` "bots"). It's still posted to Discord like any other match.
+
+Before that (kits 239 to 270), a match with bots in it counted without the kills between a bot and
+a person (Antonio, 2026-11-30: players were adding to their records against bots), and from kit 267
+on without anyone's suicide in it either (Antonio, 2026-12-05: a death a bot caused shouldn't count
+against a player's score). Its players' rows still have those numbers: their kills, deaths, best run
+and kills by kind without those kills (a death to a bot still ends a run), no suicides, and their
+score, place and win as the game had them. Its detail has the rule its rows were worked out by
+(`botRule`: none or 1 for kits 239 to 266, which counted suicides; 2 from kit 267 on), and
+`firstBlood` is the first kill between people. Its page and its Discord post show the game's numbers,
+every kill counted, which its kills add up to again (`playedRows`). The bots seen so far sent no
+browser key, so they have no record.
 
 The matches with bots saved before this are put right once for a lobby when `LADDER_BOTS_REDO = "1"`
 is under its vars, and again when it's set to another value, as after a name is added to `BOT_NAMES`
@@ -386,7 +395,10 @@ it is; "3" on the site and beta puts the matches counted by rule 1 right): each 
 worked out again from its kills, as above, and
 the standings added up again. A match whose kills don't add up to its rows is left as it is (the
 log says which). What it changed is in the lobby's storage (`ladder:bots`). Putting a match back:
-its kills are unchanged, so its rows can be worked out again with every kill counted.
+its kills are unchanged, so its rows can be worked out again with every kill counted. Since the
+pages leave out a match by its detail's `bots`, a name added to `BOT_NAMES` takes the matches saved
+before out of the standings only once a new `LADDER_BOTS_REDO` value has marked them (it writes to
+D1, so on the site it waits for Antonio's word).
 
 Each match keeps what it was played with: the game, the level's file, title and episode (one that
 isn't the games' own is shown as a custom map), teams or not, the score and time limits, the highest
@@ -768,8 +780,10 @@ calls to D1 (one to ask, two to take it), and each one shown is one, which reads
   script gave points, which takes the match out by itself): one the libraries get later, one whose
   author doesn't call it co-op, and a listed one hosted from a GOB of another name.
 - A bot is a player by its name (above). A bot named otherwise counts as a person until its name is
-  added to `BOT_NAMES`, and a person who calls themselves Bot_ something, or a listed name, has their
-  kills of people, and people's of them, taken out.
+  added to `BOT_NAMES`, and a person who calls themselves Bot_ something, or a listed name, takes
+  every match they play in out of the standings and the lists.
+- For a match saved before the rule, only its players are known: a bot that sat in its room without
+  being one of them (no kill or death, and in the level for under 30 s) didn't take it out.
 - A match's weapon highlights (most saber kills and the like) are left out when kills of a kind no
   game told could change who holds them.
 - A player with no key whose name is no record's, or the name of more than one, has no record: the

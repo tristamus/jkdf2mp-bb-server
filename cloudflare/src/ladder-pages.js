@@ -63,8 +63,8 @@ const RECENT = 8;
 const BOARD = 100;
 const TOP = 10;
 // What the kept standings are stamped with, to add them up again when this
-// file's idea of them changes.
-const BOARD_V = 1;
+// file's idea of them changes: 2, without the matches with a bot in them.
+const BOARD_V = 2;
 const PERIODS = { week: "This Week", month: "This Month", all: "All Time" };
 const PERIODS_LC = { week: "this week", month: "this month", all: "all time" };
 const ZONE = "America/Los_Angeles";
@@ -274,25 +274,32 @@ function wonLine(w) {
 const RECORD_JOIN = `LEFT JOIN players p ON p.id = mp.player_id
                      LEFT JOIN players c ON c.id = COALESCE(p.merged_into, p.id)`;
 
+// A match with a bot in it, even one, is left out of the standings, their
+// counts and the lists of matches (Antonio, 2026-12-07; src/ladder.js): its
+// detail names its bots (bots), also for one saved before then. Its own page
+// is still there for a link to it. For a query whose matches are m.
+const NO_BOTS = "json_extract(m.detail, '$.bots') IS NULL";
+
 // The matches a list shows, newest first, with who won each: the public ones
-// (no password, not hidden), of one game if asked, older than an id if asked.
+// (no password, not hidden, no bot in it), of one game if asked, older than
+// an id if asked.
 function listQueries(db, game, before, limit) {
-    const where = ["hidden = 0", "locked = 0"], args = [];
+    const where = ["m.hidden = 0", "m.locked = 0", NO_BOTS], args = [];
     if (game) {
-        where.push("game = ?");
+        where.push("m.game = ?");
         args.push(game);
     }
     if (before) {
-        where.push("id < ?");
+        where.push("m.id < ?");
         args.push(before);
     }
-    const pick = `FROM matches WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`;
+    const pick = `FROM matches m WHERE ${where.join(" AND ")} ORDER BY m.id DESC LIMIT ?`;
     return [
-        db.prepare(`SELECT id, game, title, episode, mod, pack, players, secs, ended_at, mode, counted,
-                           json_extract(detail, '$.teams') AS teams ${pick}`).bind(...args, limit),
+        db.prepare(`SELECT m.id, m.game, m.title, m.episode, m.mod, m.pack, m.players, m.secs, m.ended_at, m.mode, m.counted,
+                           json_extract(m.detail, '$.teams') AS teams ${pick}`).bind(...args, limit),
         db.prepare(`SELECT mp.match_id, mp.name, mp.team, mp.score, mp.place, mp.won, COALESCE(c.hidden, 0) AS hidden
                     FROM match_players mp ${RECORD_JOIN}
-                    WHERE (mp.won = 1 OR mp.place = 1) AND mp.match_id IN (SELECT id ${pick})`).bind(...args, limit),
+                    WHERE (mp.won = 1 OR mp.place = 1) AND mp.match_id IN (SELECT m.id ${pick})`).bind(...args, limit),
     ];
 }
 
@@ -562,11 +569,13 @@ export async function matchPage(db, id, viewerHash, opts = {}) {
         doesn't count for the standings.</p>`
         : coop ? `<p class="sub own">This is a co-op level: its players play against the level's own characters, and the game
         counts a death by one of them as a suicide. Matches on it don't count for the standings.</p>` : "";
-    // Its bots, as their names were when it was saved.
+    // Its bots, as their names were when it was saved: with one, it doesn't
+    // count and isn't listed (NO_BOTS).
     const bots = played ? detail.bots.map(s => bySlot.get(s)).filter(n => typeof n === "string").map(esc) : [];
-    const botNote = bots.length ? `<p class="sub own">${bots.length > 1 ? bots.slice(0, -1).join(", ") + " and " + bots.at(-1) : bots[0]}
-        ${bots.length > 1 ? "are bots" : "is a bot"}. The scoreboard above is the game's, but kills between a bot and a player
-        don't count for anyone's standings${detail.botRule >= 2 ? ", and nor do suicides" : ""}.</p>` : "";
+    const botNote = Array.isArray(detail.bots) ? `<p class="sub own">${bots.length
+        ? `${bots.length > 1 ? bots.slice(0, -1).join(", ") + " and " + bots.at(-1) : bots[0]} ${bots.length > 1 ? "are bots" : "is a bot"}.`
+        : "A bot was in this match's room."} A match with a bot in it doesn't count for the standings and isn't in the lists of
+        matches. The scoreboard above is the game's.</p>` : "";
 
     // Highlights: each only when there's something to say, and with every
     // player who shares it. spare: how many more any player might have that
@@ -796,7 +805,7 @@ export function periodStart(period, now) {
 }
 
 // The matches standings are added up from: a game's that count, since a time.
-const COUNTED = "m.game = ? AND m.counted = 1 AND m.hidden = 0 AND m.locked = 0 AND m.ended_at >= ?";
+const COUNTED = `m.game = ? AND m.counted = 1 AND m.hidden = 0 AND m.locked = 0 AND ${NO_BOTS} AND m.ended_at >= ?`;
 
 // A game's players since a time, each with what they did in the matches that
 // count: a record's every key together, without the records taken off the
@@ -930,8 +939,8 @@ function tabs(label, items, current) {
 }
 
 const HOW_COUNTED = `Only matches that count are added up: two minutes or longer, reported by two games or more, with no password,
-          not scored by their level's own script, and not on a co-op level. Kills between a bot (a player whose name begins with
-          "Bot", or one known to be a bot) and a person don't count, and nor do suicides in a match with a bot in it. A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
+          not scored by their level's own script, not on a co-op level, and with no bot in them (a player whose name begins with
+          "Bot", or one known to be a bot). A week starts on Monday and a month on its first day, at 3 in the morning Pacific time.`;
 
 // GET /players
 export async function playersPage(db, url, viewerHash, now) {
@@ -1242,7 +1251,7 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
                     FROM match_players mp JOIN matches m ON m.id = mp.match_id
                     JOIN players p ON p.id = mp.player_id
                     WHERE COALESCE(p.merged_into, p.id) = (SELECT COALESCE(merged_into, id) FROM players WHERE id = ?)
-                          AND m.hidden = 0 AND m.locked = 0
+                          AND m.hidden = 0 AND m.locked = 0 AND ${NO_BOTS}
                     GROUP BY m.game`).bind(week, month, id),
     ];
     if (viewerHash)
@@ -1288,20 +1297,18 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
         db.prepare(`SELECT m.id, m.title, m.ended_at, m.players, mp.kills, mp.place, mp.won ${mine}
                     ORDER BY mp.kills DESC, m.id DESC LIMIT 1`).bind(...args),
         // own: in a match scored by its level's script, the host's
-        // scoreboard row for them, which is what its page shows. bot_detail:
-        // a match with bots in it has its detail, for what the game had.
+        // scoreboard row for them, which is what its page shows.
         db.prepare(`SELECT m.id, m.title, m.episode, m.mod, m.pack, m.players, m.secs, m.ended_at, m.counted, m.mode,
                            mp.slot, mp.name, mp.place, mp.won, mp.score, mp.kills, mp.deaths, mp.suicides,
                            (SELECT j.value FROM json_each(m.detail, '$.sb') j
                             WHERE json_extract(m.detail, '$.scored') = 'script'
-                              AND json_extract(j.value, '$[0]') = mp.slot) AS own,
-                           CASE WHEN json_extract(m.detail, '$.bots') IS NOT NULL THEN m.detail END AS bot_detail
+                              AND json_extract(j.value, '$[0]') = mp.slot) AS own
                     FROM match_players mp JOIN matches m ON m.id = mp.match_id
-                    WHERE ${MINE} AND m.game = ? AND m.hidden = 0 AND m.locked = 0
+                    WHERE ${MINE} AND m.game = ? AND m.hidden = 0 AND m.locked = 0 AND ${NO_BOTS}
                     ORDER BY m.id DESC LIMIT ${PLAYER_MATCHES}`).bind(id, id, game),
         db.prepare(`SELECT mp.name, MAX(m.ended_at) AS last_at
                     FROM match_players mp JOIN matches m ON m.id = mp.match_id
-                    WHERE ${MINE} AND m.hidden = 0 AND m.locked = 0 AND mp.name != ''
+                    WHERE ${MINE} AND m.hidden = 0 AND m.locked = 0 AND ${NO_BOTS} AND mp.name != ''
                     GROUP BY mp.name COLLATE NOCASE ORDER BY last_at DESC LIMIT 6`).bind(id, id),
         db.prepare(`SELECT id, detail FROM matches WHERE id IN (${latest})`).bind(...args),
         db.prepare(`SELECT mp.match_id, mp.slot, mp.name, c.id AS pid, c.name AS known, COALESCE(c.hidden, 0) AS hidden
@@ -1314,9 +1321,9 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
         // Their form, whatever the period: the latest that count.
         db.prepare(`SELECT m.id, m.title, m.ended_at, m.players, mp.kills, mp.place, mp.won ${mine}
                     ORDER BY m.id DESC LIMIT ${FORM_MATCHES}`).bind(id, id, game, 0),
-        // And when they played lately, counted or not.
+        // And when they played lately, counted or not (but never with a bot).
         db.prepare(`SELECT m.ended_at FROM match_players mp JOIN matches m ON m.id = mp.match_id
-                    WHERE ${MINE} AND m.game = ? AND m.hidden = 0 AND m.locked = 0 AND m.ended_at >= ?`)
+                    WHERE ${MINE} AND m.game = ? AND m.hidden = 0 AND m.locked = 0 AND ${NO_BOTS} AND m.ended_at >= ?`)
             .bind(id, id, game, days[0].from),
         // Last, so the others stay where they are: the pictures they sent
         // from their games in this game's matches.
@@ -1358,11 +1365,9 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
     for (const m of answers[6].results) {
         const inMatch = seats.get(m.id) || new Map();
         const detail = parse(m.detail, {});
-        // Not a kill between a bot and a person, which doesn't count.
-        const bots = new Set(Array.isArray(detail.bots) ? detail.bots : []);
         for (const k of Array.isArray(detail.kills) ? detail.kills : []) {
             const victim = inMatch.get(k[1]), killer = inMatch.get(k[2]);
-            if (!victim || !killer || victim === killer || bots.has(k[1]) !== bots.has(k[2]))
+            if (!victim || !killer || victim === killer)
                 continue;
             if (killer.pid === id && victim.pid !== id)
                 other(victim).killed++;
@@ -1441,11 +1446,10 @@ export async function playerPage(db, id, url, viewerHash, now, opts = {}) {
     const recent = answers[4].results;
     // Each as its page has it: the game's numbers.
     const matchRows = recent.map(r => {
-        const played = r.bot_detail ? playedRows(parse(r.bot_detail, null), r.players) : null;
-        const n = gameRow(parse(r.own, null)) || (played && played.rows.get(r.slot)) || r;
+        const n = gameRow(parse(r.own, null)) || r;
         return `
             <tr>
-              <td class="level"><a href="/match/${r.id}">${esc(r.title)}</a>${customMap(r.episode) ? ` <span class="tag soft">Custom</span>` : ""}${r.counted ? "" : ` <span class="tag soft">Not counted</span>`}${played ? ` <span class="tag soft">With bots</span>` : ""}</td>
+              <td class="level"><a href="/match/${r.id}">${esc(r.title)}</a>${customMap(r.episode) ? ` <span class="tag soft">Custom</span>` : ""}${r.counted ? "" : ` <span class="tag soft">Not counted</span>`}</td>
               <td class="mod">${esc(r.mod) || (r.pack ? "Remastered pack" : `<span class="soft">&ndash;</span>`)}</td>
               <td class="num">${r.won ? `<span class="place p1">1</span>` : ordinal(r.place)} of ${r.players}</td>
               <td class="num strong">${r.score ?? "&ndash;"}</td>
