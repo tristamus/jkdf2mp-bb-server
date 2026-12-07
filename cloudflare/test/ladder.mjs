@@ -1200,7 +1200,7 @@ await check("a level whose script keeps the score is shown by the game's scorebo
     const mine = textOf((await a.w.page(`/player/${a.players[0].player_id}`)).body);
     assert.ok(mine.includes("Not counted"), mine.slice(0, 400));
     assert.match(mine, /1 of 3 26 30 \/ 4 \/ 4 /, "their own list has the match as its page does");
-    assert.ok(mine.includes("not scored by their level's own script, and not on a co-op level"));
+    assert.ok(mine.includes("not scored by their level's own script, not on a co-op level"));
     assert.equal(a.detail.coop, undefined, "its level is on no list: the script alone took it out");
     assert.equal(text.includes("Co-op level"), false);
     const ruri = textOf((await a.w.page(`/player/${a.players[1].player_id}`)).body);
@@ -1458,85 +1458,113 @@ await check("a bot is a player whose name begins with the word bot", () => {
         assert.equal(botName(name), false, String(name));
 });
 
-await check("kills between a bot and a person don't count for the standings; the match page shows the game's", async () => {
+await check("a match with a bot in it doesn't count and isn't listed; its page is there and says why", async () => {
     const env = newEnv({ DISCORD_WEBHOOK: "https://discord.test/api/webhooks/1/abc" });
     discord.length = 0;
     const w = await new World(env).start();
+    // A match between people first, which counts.
+    const ok = await playMatch(w, [["Drumsin", KEYS.maw], ["Ruri", KEYS.kyle]], [[2, 1], [2, 1], [1, 2]]);
     // Drumsin (1) kills Bot_Red (2) three times and Ruri (3) once; Bot_Red
     // kills Drumsin once and Ruri twice, and itself once; Ruri kills Bot_Red
     // once and Drumsin once. Bot_Lily (4) and Bot_Red kill each other.
     const KILLS = [[2, 1], [2, 1], [1, 2], [3, 1], [2, 1], [3, 2], [2, 3], [1, 3], [3, 2], [2, 2], [4, 2], [2, 4]];
     const id = await playMatch(w, [["Drumsin", KEYS.maw], ["Bot_Red", null], ["Ruri", KEYS.kyle], ["Bot_Lily", null]], KILLS);
-    assert.ok(id);
+    assert.ok(ok && id);
     const m = env.LADDER.rows("SELECT * FROM matches WHERE id = ?", id)[0];
     const detail = JSON.parse(m.detail);
     const rows = env.LADDER.rows("SELECT * FROM match_players WHERE match_id = ? ORDER BY slot", id);
     assert.deepEqual(rows.map(r => r.name), ["Drumsin", "Bot_Red", "Ruri", "Bot_Lily"]);
     assert.deepEqual(detail.bots, [1, 3]);
     assert.equal(detail.botRule, 2);
-    assert.equal(m.counted, 1, "it counts like any other match");
+    assert.equal(m.counted, 0, "it doesn't count");
+    assert.equal(env.LADDER.rows("SELECT counted FROM matches WHERE id = ?", ok)[0].counted, 1, "the one between people does");
     assert.equal(m.kills, 12, "with all its kills");
-    // What counts: Drumsin's kill of Ruri, Ruri's of Drumsin, and the bots'
-    // kills of each other; not Bot_Red's suicide. Score and places are the
-    // game's.
+    // Its rows are as the rule before had them: the kills between people
+    // and between bots; score and places the game's.
     assert.deepEqual(rows.map(r => [r.name, r.score, r.kills, r.deaths, r.suicides, r.streak, r.place, r.won]),
                      [["Drumsin", 4, 1, 1, 0, 1, 1, 1], ["Bot_Red", 3, 1, 1, 0, 1, 2, 0], ["Ruri", 2, 1, 1, 0, 1, 3, 0],
                       ["Bot_Lily", 1, 1, 1, 0, 1, 4, 0]]);
-    assert.deepEqual(JSON.parse(rows[0].kinds), [1, 0, 0, 0, 0], "kills by kind: only the one that counts");
-    assert.equal(detail.firstBlood, 0, "first blood: the first kill that counts");
 
-    // The match page: the game's scoreboard and highlights, and a note.
+    // Its page: the game's scoreboard and highlights, and why it's left out.
     const text = textOf((await w.page(`/match/${id}`)).body);
     assert.match(text, /Drumsin Host 4 4 2 0 2 /);
     assert.match(text, /Bot_Red 3 4 6 1 1 /);
     assert.match(text, /Ruri 2 2 3 0 2 /);
     assert.match(text, /Bot_Lily 1 1 1 0 1 /);
-    assert.ok(text.includes("Bot_Red and Bot_Lily are bots. The scoreboard above is the game's, but kills between a bot and a player don't count for anyone's standings, and nor do suicides."), text);
+    assert.ok(text.includes("Bot_Red and Bot_Lily are bots. A match with a bot in it doesn't count for the standings and isn't in the lists of matches. The scoreboard above is the game's."), text);
     assert.match(text, /First blood Drumsin /);
-    assert.match(text, /Longest streak Drumsin and Ruri, 2 in one life each/);
     assert.match(text, /Most deaths Bot_Red, 6/);
-    // Discord has the game's too.
+    // Its side list has only the match between people.
+    const side = (await w.page(`/match/${id}`)).body.split('class="ladder-side"')[1];
+    assert.ok(side.includes(`href="/match/${ok}"`));
+    assert.equal(side.includes(`<b class="here">`), false, "not in its own side list");
+    // Discord still has it (three players or more), as the game had it.
     assert.equal(discord.length, 1);
     assert.match(discord[0].embeds[0].description, /Drumsin +4 +4\/2\/0/);
 
-    // The standings and the player's page: only what counts.
+    // Not in the lists of matches.
+    const list = (await w.page("/matches")).body;
+    assert.ok(list.includes(`href="/match/${ok}"`));
+    assert.equal(list.includes(`href="/match/${id}"`), false);
+    assert.equal((await w.page("/matches?game=jk")).body.includes(`href="/match/${id}"`), false);
+    const recent = JSON.parse((await w.page("/ladder/recent")).body);
+    assert.deepEqual(recent.games.jk1.map(g => g.id), [ok]);
+    // The standings: the match between people alone, one match in all.
     const board = textOf((await w.page("/players?period=all")).body);
-    assert.match(board, /Drumsin 1 1 1 0 /);
-    assert.match(board, /Ruri 1 1 1 0 /);
+    assert.match(board, /\| 2 players \| 1 match \| 3 kills /);
+    assert.match(board, /Drumsin 2 2 1 0 [0-9.]+ \+ 1 1 /);
+    assert.match(board, /Ruri 1 1 2 0 [0-9.]+ \+ 1 0 /);
     assert.equal(board.includes("Bot_"), false, "bots have no record");
+    assert.deepEqual([recent.top.jk1.all.matches, recent.top.jk1.all.players.map(p => [p.name, p.matches])],
+                     [1, [["Drumsin", 1], ["Ruri", 1]]]);
+    // A player's page: nothing of it.
     const mine = textOf((await w.page(`/player/${rows[0].player_id}?period=all`)).body);
-    assert.match(mine, /Kills 1 /);
+    assert.match(mine, /Kills 2 /);
     assert.match(mine, /Deaths 1 /);
-    assert.ok(mine.includes("With bots"), "its match is marked");
-    assert.match(mine, /4 4 \/ 2 \/ 0/, "and shown as its page has it");
+    assert.match(mine, /Matches 1 /);
+    assert.equal(mine.includes("With bots"), false);
+    assert.equal((await w.page(`/player/${rows[0].player_id}?period=all`)).body.includes(`href="/match/${id}"`), false);
     assert.equal(mine.includes("Bot_"), false, "no bot among their rivals");
-    assert.match(mine, /Nemesis Ruri , killed by them 1x Favorite target Ruri , killed 1x First bloods 1 /);
+    assert.match(mine, /Nemesis Ruri , killed by them 1x Favorite target Ruri , killed 2x /);
 });
 
-await check("a suicide in a match with a bot in it doesn't count against anyone; its page shows the game's", async () => {
+await check("a bot in the room that wasn't one of a match's players still takes it out", async () => {
     const w = await new World(newEnv()).start();
-    // Ruri (1) kills Drumsin (3) twice and Bot_Red (2) once, and kills
-    // themself twice; Drumsin kills Ruri once and themself once; Bot_Red
-    // kills Ruri once.
+    // Bot_Red sits in the room without reporting or being in a kill.
+    const id = await playMatch(w, [["Drumsin", KEYS.maw], ["Ruri", KEYS.kyle], ["Bot_Red", null, "silent"]], [[2, 1], [1, 2], [2, 1]]);
+    assert.ok(id);
+    const m = w.env.LADDER.rows("SELECT * FROM matches WHERE id = ?", id)[0];
+    assert.deepEqual(w.env.LADDER.rows("SELECT name FROM match_players WHERE match_id = ? ORDER BY slot", id).map(r => r.name),
+                     ["Drumsin", "Ruri"]);
+    assert.deepEqual([m.counted, JSON.parse(m.detail).bots], [0, []]);
+    const text = textOf((await w.page(`/match/${id}`)).body);
+    assert.ok(text.includes("A bot was in this match's room. A match with a bot in it doesn't count"), text);
+    assert.equal((await w.page("/matches")).body.includes(`href="/match/${id}"`), false);
+    assert.match(textOf((await w.page("/players?period=all")).body), /No Jedi Knight matches count yet/);
+});
+
+await check("a match with a bot in it saved before (counted, its bots in its detail) is left out of the pages", async () => {
+    const w = await new World(newEnv()).start();
     const id = await playMatch(w, [["Ruri", KEYS.kyle], ["Bot_Red", null], ["Drumsin", KEYS.maw]],
                                [[3, 1], [1, 1], [3, 1], [1, 3], [2, 1], [1, 1], [1, 2], [3, 3]]);
+    // As kit 267 saved it: counted, with the kills between people, no
+    // suicides.
+    w.env.LADDER.db.prepare("UPDATE matches SET counted = 1 WHERE id = ?").run(id);
+    w.env.LADDER.db.prepare("DELETE FROM ladder_cache").run();
     const rows = w.env.LADDER.rows("SELECT * FROM match_players WHERE match_id = ? ORDER BY slot", id);
     assert.deepEqual(rows.map(r => [r.name, r.score, r.kills, r.deaths, r.suicides]),
-                     [["Ruri", 1, 2, 1, 0], ["Bot_Red", 1, 0, 0, 0], ["Drumsin", 0, 1, 2, 0]],
-                     "only the kills between people, and no suicides; the score is the game's");
-    // The standings: kills less suicides, and Ruri's are 2.
-    const board = textOf((await w.page("/players?period=all")).body);
-    assert.match(board, /Ruri 2 2 1 0 /);
-    assert.match(board, /Drumsin 1 1 2 0 /);
-    // The match page has what the game had.
+                     [["Ruri", 1, 2, 1, 0], ["Bot_Red", 1, 0, 0, 0], ["Drumsin", 0, 1, 2, 0]]);
+    assert.match(textOf((await w.page("/players?period=all")).body), /No Jedi Knight matches count yet/);
+    assert.equal((await w.page("/matches")).body.includes(`href="/match/${id}"`), false);
+    assert.deepEqual(JSON.parse((await w.page("/ladder/recent")).body).games.jk1, []);
+    const mine = textOf((await w.page(`/player/${rows[0].player_id}?period=all`)).body);
+    assert.ok(mine.includes("Ruri has no Jedi Knight matches that count all time."), mine);
+    assert.equal(mine.includes("Latest Jedi Knight matches"), false);
+    // Its page has what the game had.
     const text = textOf((await w.page(`/match/${id}`)).body);
     assert.match(text, /Ruri Host 1 3 4 2 /);
     assert.match(text, /Drumsin 0 1 3 1 /);
-    assert.match(text, /Most suicides Ruri, 2/);
-    const mine = textOf((await w.page(`/player/${rows[0].player_id}?period=all`)).body);
-    assert.match(mine, /Score 2 /);
-    assert.match(mine, /Suicides 0 /);
-    assert.match(mine, /1 3 \/ 4 \/ 2/, "its line has the game's numbers");
+    assert.ok(text.includes("Bot_Red is a bot. A match with a bot in it doesn't count"));
 });
 
 await check("a match without bots is as it was", async () => {
@@ -1569,13 +1597,13 @@ await check("matches with bots saved before are put right once, with LADDER_BOTS
         stats.forEach((s, slot) => env.LADDER.db.prepare("UPDATE match_players SET kills = ?, deaths = ?, streak = ?, kinds = ? WHERE match_id = ? AND slot = ?")
             .run(s.kills, s.deaths, s.streak, JSON.stringify(s.kinds.slice(1)), id, slot));
         const { bots, ...old } = detailOf(id);
-        env.LADDER.db.prepare("UPDATE matches SET detail = ? WHERE id = ?").run(JSON.stringify({ ...old, firstBlood }), id);
+        env.LADDER.db.prepare("UPDATE matches SET detail = ?, counted = 1 WHERE id = ?").run(JSON.stringify({ ...old, firstBlood }), id);
     }
     // And one whose rows don't add up to its kills, which is left as it is.
     const d = await playMatch(w, [["Drumsin", KEYS.maw], ["Bot_Lily", null]], [[2, 1], [1, 2]]);
     env.LADDER.db.prepare("UPDATE match_players SET kills = 7 WHERE match_id = ? AND slot = 0").run(d);
     const { bots: dBots, ...dOld } = detailOf(d);
-    env.LADDER.db.prepare("UPDATE matches SET detail = ? WHERE id = ?").run(JSON.stringify(dOld), d);
+    env.LADDER.db.prepare("UPDATE matches SET detail = ?, counted = 1 WHERE id = ?").run(JSON.stringify(dOld), d);
     const dRows = now(d);
     assert.deepEqual(now(a).map(r => r.slice(2, 4)), [[3, 2], [1, 3], [2, 1]], "every kill counted, as before");
     assert.match(textOf((await w.page("/players?period=all")).body), /Drumsin [-0-9]+ 13 /);
@@ -1599,7 +1627,8 @@ await check("matches with bots saved before are put right once, with LADDER_BOTS
     assert.ok(logged.some(l => l.includes(`ladder: match ${d} has bots, but its kills don't add up to its rows: left as it is`)));
     assert.deepEqual(storage.m.get("ladder:bots").matches, [[a, [1]], [c, [1]]]);
     assert.equal(env.LADDER.rows("SELECT COUNT(*) AS n FROM ladder_cache")[0].n, 0, "the standings are added up again");
-    assert.match(textOf((await w3.page("/players?period=all")).body), /Drumsin [-0-9]+ 9 /);
+    // Its bots marked, they're out of the standings: b's and d's kills alone.
+    assert.match(textOf((await w3.page("/players?period=all")).body), /Drumsin [-0-9]+ 8 /);
     assert.equal(storage.m.get("ladder:bots").run, "1");
     // Not again for the same value, and nothing more to do for another: a
     // match put right is left as it is.
@@ -1671,7 +1700,8 @@ await check("matches counted by rule 1 (suicides in) are put right for another L
     env.LADDER.db.prepare("UPDATE matches SET detail = ? WHERE id = ?").run(JSON.stringify({ ...old, firstBlood }), id);
     assert.deepEqual(now().map(r => r.slice(0, 3)), [[1, 3, 2], [0, 0, 0], [1, 1, 0]]);
     env.LADDER.db.prepare("DELETE FROM ladder_cache").run();
-    assert.match(textOf((await w.page("/players?period=all")).body), /Ruri -1 2 4 3 /);
+    // Its bots in its detail, it's out of the standings either way.
+    assert.match(textOf((await w.page("/players?period=all")).body), /Ruri 0 1 1 1 /);
     // As on the site, where "2" has run: the same value again leaves it.
     storage.m.set("ladder:bots", { run: "2", at: 1, matches: [] });
     await (await new World({ ...env, LADDER_BOTS_REDO: "2" }, storage).start()).settle();
@@ -1683,7 +1713,7 @@ await check("matches counted by rule 1 (suicides in) are put right for another L
     assert.deepEqual(now(other), untouched);
     assert.deepEqual(storage.m.get("ladder:bots"), { ...storage.m.get("ladder:bots"), run: "3", matches: [[id, [1]]] });
     assert.ok(logged.some(l => l.includes(`ladder: match ${id}: the kills between its bots (slots 1) and its people and its suicides taken out of its rows (before: 1, rule 1)`)));
-    assert.match(textOf((await w3.page("/players?period=all")).body), /Ruri 1 2 2 1 /, "the other match's suicide still counts");
+    assert.match(textOf((await w3.page("/players?period=all")).body), /Ruri 0 1 1 1 /, "the other match alone counts");
     assert.deepEqual(await redoBots(env.LADDER), [], "and then it's done");
 });
 
@@ -2451,6 +2481,19 @@ await check("the page's status has a room's match as it's played: its rules, clo
     await C.report({ rules: { mode: 0, sl: 0, tl: 0 } });
     await w2.settle();
     assert.equal((await w2.status()).games[0].live.nocount, "coop");
+    await w2.say(C.ws, "leave");
+    await w2.settle();
+    // Nor does one with a bot in it, from the moment one sits in the room.
+    const B = await w2.host("Boc", { map: "m10.jkl" });
+    await B.report({ rules: { mode: 0, sl: 0, tl: 0 } });
+    await w2.settle();
+    assert.equal((await w2.status()).games[0].live.count, 120);
+    await w2.join("Bot_Red", B);
+    await w2.settle();
+    await B.report({ rules: { mode: 0, sl: 0, tl: 0 } });
+    await w2.settle();
+    live = (await w2.status()).games[0].live;
+    assert.deepEqual([live.nocount, live.count], ["bots", undefined]);
 });
 
 await check("the page's status has a match's latest kills, for watching it", async () => {

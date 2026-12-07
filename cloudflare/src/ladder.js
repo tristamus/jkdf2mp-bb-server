@@ -108,20 +108,25 @@
 // counted.
 //
 // A bot is a player the computer plays (botName: a name that begins with the
-// word "bot"). A person's kills of a bot and a bot's kills of a person don't
-// count for the standings, which are of people against each other: they'd
-// add up to whatever a player cares to play against bots for. Nor does a
-// suicide in a match with a bot in it (Antonio, 2026-12-05: a death a bot
-// caused shouldn't count against a player's score): the score the standings
-// work out is kills less suicides, so with only the kills of people counted,
-// a match against bots could only take from it, and a fall a bot's push or
-// shot caused is a suicide to the game. A match with bots in it counts like
-// any other otherwise. Its players' rows have the numbers that count (their
+// word "bot"). A match with a bot in it, even one, doesn't count at all
+// (Antonio, 2026-12-07: "If their is even 1 bot in a match, do not count it
+// in leaderboards, standings or matches"): it's kept, and its page is there
+// for a link to it, but the standings, their counts and the lists of matches
+// leave it out (src/ladder-pages.js). A bot among the players who sat in its
+// room during it is enough, whether it played much or not. Its detail marks
+// the slots of the bots among its players (detail.bots, [] when none of them
+// was one of its players), which is how the pages tell it from the others,
+// also for the matches saved before this rule, and the room windows say a
+// match with a bot in it doesn't count while it's played (liveView, nocount
+// "bots").
+//
+// Before that (kits 239 to 270), a match with bots in it counted without the
+// kills between a bot and a person (rule 1) and its suicides (rule 2,
+// Antonio, 2026-12-05). Its players' rows still have those numbers (their
 // kills, deaths, best run and kills by kind without those kills, and no
-// suicides; score, place and win as the game had them), the detail marks the
-// bots' slots (detail.bots) and the rule they were counted by (botRule,
-// BOTS_RULE), and its page shows the game's numbers, which its kills have
-// (playedRows).
+// suicides; score, place and win as the game had them), with the rule in the
+// detail (botRule, BOTS_RULE), and its page shows the game's numbers, which
+// its kills have (playedRows).
 //
 // Most matches are played with a mod, which everyone in the room runs (a
 // joiner's game is restarted into the host's, mods.js), so a match has one:
@@ -668,7 +673,8 @@ function mapFile(map) {
 //     over,                  when its level ended, once it has
 //     pl: { i, n, loop, next },   the host's playlist, when it hosts one
 //     duels: 1,              its host allows private duels
-//     nocount: "password" | "coop",   why it won't count for standings, or
+//     nocount: "password" | "coop" | "bots",
+//                            why it won't count for standings, or
 //     count: 120,            how long it has to run to (what else it takes
 //                            is only known at its end: buildRecord)
 //     sb: [[name, score, kills, deaths, team], ...],
@@ -704,6 +710,8 @@ export function liveView(m, over = 0) {
         out.nocount = "password";
     else if (coopLevel(m.game, m.map, m.mod, m.episode))
         out.nocount = "coop";
+    else if (withBot(m))
+        out.nocount = "bots";
     else
         out.count = COUNT_SECS;
     const name = i => (m.players[i] && m.players[i].name) || "";
@@ -735,6 +743,12 @@ export function liveView(m, over = 0) {
     if (best)
         out.streak = best;
     return out;
+}
+
+// Whether a bot sat in the match's room during it (above): then it doesn't
+// count.
+function withBot(m) {
+    return m.players.some(p => botName(p.name));
 }
 
 // The kills that count (buildRecord), in the order they happened.
@@ -923,7 +937,9 @@ export function buildRecord(m, why, now) {
     const sharedKey = new Set(keys).size < keys.length;
     // Played against the level's own characters, not each other.
     const coop = coopLevel(m.game, m.map, m.mod, m.episode);
-    const counted = secs >= COUNT_SECS && reporters >= 2 && !m.locked && !sharedKey && !scripted && !coop &&
+    // A bot in it, even one (above).
+    const withBots = withBot(m);
+    const counted = secs >= COUNT_SECS && reporters >= 2 && !m.locked && !sharedKey && !scripted && !coop && !withBots &&
                     confirmed >= COUNT_AGREE * kills.length;
     const detail = {
         v: 1,
@@ -957,10 +973,11 @@ export function buildRecord(m, why, now) {
         detail.scored = "script";
     if (coop)
         detail.coop = 1;
-    // Its bots: their slots, and the rule it was counted by. firstBlood is
-    // then the first kill that counts.
+    // Its bots: their slots among its players, none when the bots in its
+    // room weren't, and the rule its rows were worked out by. firstBlood is
+    // then the first kill between people.
     const botSlots = kept.map((i, slot) => bots[i] ? slot : -1).filter(s => s >= 0);
-    if (botSlots.length) {
+    if (withBots) {
         detail.bots = botSlots;
         detail.botRule = BOTS_RULE;
     }
