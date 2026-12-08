@@ -153,7 +153,13 @@ PASSWORDS_FOR_OLD_GAMES_UNTIL = "2026-11-09T21:30:00Z"
 # fix past matches"); "2" since Darth_Lilitari was added to BOT_NAMES; "3"
 # when suicides in a match with a bot stopped counting (BOTS_RULE 2, kit 267).
 LADDER_BOTS_REDO = "3"
-# The match record's Discord post (the DISCORD_WEBHOOK secret) is for matches
+# JK Zone Bot (src/discord.js, README.md "JK Zone Bot in Discord"): off until a
+# bot token (DISCORD_BOT_TOKEN secret) with DISCORD_GAMES_CHANNEL and
+# DISCORD_RESULTS_CHANNEL, or the DISCORD_GAMES_WEBHOOK and
+# DISCORD_RESULTS_WEBHOOK secrets, are set (secrets or dashboard variables, not
+# here, so they can change without a deploy). "0" turns it off.
+# DISCORD = "0"
+# The old match record's Discord post (the DISCORD_WEBHOOK secret) is for matches
 # of this many players or more, and links to the match's page here; without
 # MATCH_LINKS, at SITE.
 # DISCORD_MIN_PLAYERS = "3"

@@ -113,6 +113,7 @@ import { feedRoute, sayClean, WATCH_NAMES_MAX } from "./feed.js";
 import { imperialFeedRoute } from "./imperial-feed.js";
 import { engineFile } from "./engine.js";
 import { Ladder } from "./ladder.js";
+import { DiscordCards } from "./discord.js";
 import { Chat, linkish } from "./chat.js";
 import { addressKey } from "./address.js";
 import { ladderRoute } from "./ladder-pages.js";
@@ -633,6 +634,9 @@ export class Lobby extends DurableObject {
         this.ladder = new Ladder(this);
         // The room chat (src/chat.js), on where CHAT is "1".
         this.chat = new Chat(this);
+        // JK Zone Bot's cards and posts in Discord (src/discord.js), on with
+        // a bot token or webhook for a channel.
+        this.discord = new DiscordCards(this);
         // Names the lists leave out, as web addresses (shownName).
         this.linkNames = new Map();
         // Imperial relay servers' feeds (imperialFeed), by their sid:
@@ -747,6 +751,7 @@ export class Lobby extends DurableObject {
             this.sweepLater(this.nextExpiry());
         await this.ladder.restore();
         await this.chat.restore();
+        await this.discord.restore();
     }
 
     newRoom(id, entry, seats, pw) {
@@ -1546,6 +1551,7 @@ export class Lobby extends DurableObject {
     statusChanged() {
         this.feeds();
         this.watchersTell();
+        this.discord.changed();
         if (this.statusMinMs) {
             if (this.statusTimer)
                 return;
@@ -2130,6 +2136,7 @@ export class Lobby extends DurableObject {
         this.pwTries.delete(room.id);
         const host = room.seats.get(1);
         this.ladder.roomEnded(room, host && host.until && host.lost ? host.lost : 0);
+        this.discord.roomEnded(room.id);
         this.ctx.storage.delete(["room:" + room.id, "seats:" + room.id, "pw:" + room.id, "spect:" + room.id, "feed:" + room.id]);
         for (const peer of room.peers.values()) {
             this.setConn(peer, 0, 0);

@@ -1966,6 +1966,9 @@ export class Ladder {
                 storage.put("ladder:latest", id);
                 this.lobby.statusChanged();
             }
+            // JK Zone Bot (src/discord.js): the room's card links the match,
+            // and a match that counts is posted.
+            this.lobby.discord?.matchSaved(u.tell ? u.tell.room : 0, id, rec);
             // Not waited for: the next match doesn't wait on Discord.
             const told = this.tellDiscord(id, rec);
             if (this.lobby.ctx.waitUntil)

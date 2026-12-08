@@ -1,0 +1,675 @@
+// Checks JK Zone Bot (src/discord.js): a game's card in Discord (posted
+// once a person has been in its room AFTER_MS, then only edited, at most
+// once every EVERY_MS and within the channel's minute, folded when its room
+// closes, with its match's page), what it shows and that it keeps to
+// Discord's limits for messages with components; and the post for a match
+// that counts, after its final score screen. Runs the Lobby itself in
+// Node.js on test/cfstub.mjs, with Discord stood in for by a fetch that
+// answers as its API does, and time moved on by hand.
+// Needs Node.js 22.5 or newer.
+//
+//   node test/discord.mjs
+//
+// It prints a line for each check and exits 1 if one fails.
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+
+const stubUrl = new URL("./cfstub.mjs", import.meta.url).href;
+register("data:text/javascript," + encodeURIComponent(`
+export async function resolve(specifier, context, next) {
+    if (specifier === "cloudflare:workers")
+        return { url: ${JSON.stringify(stubUrl)}, shortCircuit: true };
+    const r = await next(specifier, context);
+    return r.url.endsWith(".js") ? { ...r, format: "module" } : r;
+}`));
+const { FakeStorage, FakeCtx } = await import("./cfstub.mjs");
+const { Lobby } = await import("../src/lobby.js");
+const { gameCard, endedCard, levelIndex, findLevel, md, resultPost, target, UPDATED } = await import("../src/discord.js");
+
+const logged = [];
+const realLog = console.log;
+console.log = (...a) => {
+    const line = a.join(" ");
+    if (/^(relay|ladder|discord):/.test(line)) {
+        logged.push(line);
+        if (process.env.VERBOSE)
+            realLog(line);
+    } else {
+        realLog(...a);
+    }
+};
+
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + skew;
+const SEC = 1000, MIN = 60 * SEC;
+
+let failed = 0, passed = 0;
+async function check(name, fn) {
+    logged.length = 0;
+    discord.reset();
+    try {
+        await fn();
+        passed++;
+        console.log(`ok    ${name}`);
+    } catch (e) {
+        failed++;
+        console.log(`FAIL  ${name}\n      ${String(e && e.stack || e).split("\n").join("\n      ")}`);
+    }
+}
+
+// Discord's API as far as the lobby uses it: posts make messages (by nonce
+// once), edits change them, and next answers can be set by hand.
+const discord = {
+    reset() {
+        this.calls = [];
+        this.messages = new Map();
+        this.nonces = new Map();
+        this.answers = [];
+        this.nextId = 1300000000000000000n;
+    },
+    async fetch(url, init) {
+        url = String(url);
+        assert.ok(url.startsWith("https://discord.com/api/"), `fetch of ${url}`);
+        const body = JSON.parse(init.body);
+        const call = { method: init.method, url, body, headers: init.headers, at: Date.now() };
+        this.calls.push(call);
+        const reply = (status, data, headers = {}) => ({
+            ok: status >= 200 && status < 300, status,
+            headers: new Headers(headers), json: async () => data,
+        });
+        const forced = this.answers.shift();
+        if (forced)
+            return forced === "throw" ? Promise.reject(new Error("network")) : reply(...forced);
+        if (init.method === "POST") {
+            if (body.nonce && body.enforce_nonce && this.nonces.has(body.nonce))
+                return reply(200, this.messages.get(this.nonces.get(body.nonce)));
+            const id = String(this.nextId++);
+            const m = { id, ...body };
+            this.messages.set(id, m);
+            if (body.nonce)
+                this.nonces.set(body.nonce, id);
+            return reply(200, m, { "X-RateLimit-Remaining": "4", "X-RateLimit-Reset-After": "1" });
+        }
+        const id = url.replace(/\?.*$/, "").split("/").pop();
+        if (!this.messages.has(id))
+            return reply(404, { code: 10008, message: "Unknown Message" });
+        Object.assign(this.messages.get(id), body);
+        return reply(200, this.messages.get(id));
+    },
+    posts() {
+        return this.calls.filter(c => c.method === "POST");
+    },
+    edits() {
+        return this.calls.filter(c => c.method === "PATCH");
+    },
+};
+globalThis.fetch = (url, init) => discord.fetch(url, init);
+
+// D1 as the lobby uses it (as test/ladder.mjs has it).
+class FakeD1 {
+    constructor() {
+        this.db = new DatabaseSync(":memory:");
+    }
+    prepare(sql) {
+        return new FakeStatement(this, sql, []);
+    }
+    async batch(statements) {
+        this.db.exec("BEGIN");
+        try {
+            const out = statements.map(s => s.now());
+            this.db.exec("COMMIT");
+            return out;
+        } catch (e) {
+            this.db.exec("ROLLBACK");
+            throw e;
+        }
+    }
+}
+class FakeStatement {
+    constructor(d1, sql, args) {
+        Object.assign(this, { d1, sql, args });
+    }
+    bind(...args) {
+        return new FakeStatement(this.d1, this.sql, args);
+    }
+    now() {
+        const st = this.d1.db.prepare(this.sql);
+        if (/^\s*(SELECT|WITH)\b/i.test(this.sql) || /\bRETURNING\b/i.test(this.sql))
+            return { success: true, results: st.all(...this.args).map(r => ({ ...r })) };
+        st.run(...this.args);
+        return { success: true, results: [] };
+    }
+    async first() {
+        return this.now().results[0] ?? null;
+    }
+    async all() {
+        return this.now();
+    }
+    async run() {
+        return this.now();
+    }
+}
+
+function entry({ name = "t_Room", episode = "JK1MP", map = "m2.jkl", password = "", maxRank = 4 } = {}) {
+    const b = Buffer.alloc(240);
+    b.writeUInt32LE(0x4a4b4852, 8);
+    b.writeInt32LE(8, 16);
+    b.write(name, 24, "utf16le");
+    b.write(episode, 88, "latin1");
+    b.write(map, 120, "latin1");
+    b.write(password, 152, "utf16le");
+    b.writeInt32LE(password ? 0x400 | 0x8 : 0x8, 216);
+    b.writeInt32LE(10, 224);
+    b.writeInt32LE(maxRank, 236);
+    return b.toString("hex");
+}
+const b64 = text => Buffer.from(text, "utf8").toString("base64");
+const hexPw = text => Buffer.from(text, "utf16le").toString("hex");
+const KEYS = ["a", "b", "c", "d", "e", "f"].map(c => c.repeat(32));
+
+const PAGE = `var ROOM_PICTURES = {
+        'nar-shaddaa': 'rooms/nar-shaddaa.df7543fa.webp',
+        'sith-asteroid': 'rooms/sith-asteroid.b6474833.jpg',
+        'bespin-demo': 'rooms/bespin-demo.8b363cd3.webp'
+      };`;
+
+function newEnv(more = {}) {
+    return {
+        LADDER: new FakeD1(), SITE: "", MOVED_FROM: "", MATCH_LINKS: "https://beta.example.test",
+        DISCORD_BOT_TOKEN: "test-token", DISCORD_GAMES_CHANNEL: "1554660174776500224", DISCORD_RESULTS_CHANNEL: "1037451039672111137",
+        ASSETS: { fetch: async () => ({ ok: true, text: async () => PAGE }) },
+        ...more,
+    };
+}
+
+class World {
+    constructor(env, storage = new FakeStorage()) {
+        this.env = env;
+        this.storage = storage;
+    }
+    async start(sockets = []) {
+        this.ctx = new FakeCtx(this.storage, sockets);
+        this.lobby = new Lobby(this.ctx, this.env);
+        // Turns are taken by hand (turn), not by the timer.
+        this.lobby.discord.later = () => {};
+        await this.ctx.ready;
+        await this.flush();
+        return this;
+    }
+    async connect() {
+        await this.lobby.fetch(new Request("https://lobby.test/relay?net=0&pw=1"));
+        const ws = this.ctx.sockets.at(-1);
+        ws.take();
+        return ws;
+    }
+    say(ws, line) {
+        return this.lobby.webSocketMessage(ws, line);
+    }
+    async flush() {
+        for (let i = 0; i < 20; i++)
+            await new Promise(r => setImmediate(r));
+        await this.lobby.ladder.queue;
+    }
+    // The lobby's look at its games, and what it sends then.
+    async turn(ms = 0) {
+        skew += ms;
+        this.lobby.discord.tick();
+        await this.flush();
+    }
+    async host(name, opts = {}) {
+        const ws = await this.connect();
+        await this.say(ws, `hello ${opts.game || "jk1"} ${b64(name)}`);
+        await this.say(ws, "host " + entry(opts));
+        const out = ws.take();
+        assert.match(out[0] || "", /^hosted \d+$/, `host: ${out}`);
+        return new Game(this, ws, Number(out[0].split(" ")[1]), 1, opts);
+    }
+    async join(name, host, opts = {}) {
+        const ws = await this.connect();
+        await this.say(ws, `hello ${opts.game || "jk1"} ${b64(name)}`);
+        await this.say(ws, `join ${host.room}` + (opts.password ? " " + hexPw(opts.password) : ""));
+        const seat = ws.take().find(l => l.startsWith("seat "));
+        assert.ok(seat, `${name} got no seat`);
+        return new Game(this, ws, host.room, Number(seat.split(" ")[2]), { ...host.opts, ...opts });
+    }
+    async alarm() {
+        await this.lobby.alarm();
+        await this.flush();
+    }
+}
+
+class Game {
+    constructor(world, ws, room, id, opts) {
+        Object.assign(this, { world, ws, room, id, opts, n: 0, lv: 1, since: Date.now(), pk: opts.pk ?? null });
+    }
+    report(more = {}) {
+        const r = {
+            v: 1, lv: this.lv, map: this.opts.map || "m2.jkl", title: this.opts.title || "Nar Shaddaa Loading Terminal",
+            t: Date.now() - this.since, build: "abc1234", ev: [], ...more,
+        };
+        if (this.pk)
+            r.pk = this.pk;
+        return this.world.say(this.ws, "match " + b64(JSON.stringify(r)));
+    }
+    saw(kills, more = {}) {
+        return this.report({ ev: kills.map(([victim, killer, kind = 0, ago = 0]) => [++this.n, ago, victim, killer, kind]), ...more });
+    }
+}
+
+// A kill everyone saw; the host's report has its scoreboard ([seat, score,
+// kills, deaths, suicides, team]), as the game sends it.
+async function killAll(games, victim, killer, kind = 1) {
+    const H = games[0];
+    H.tally = H.tally || new Map(games.map(g => [g.id, [g.id, 0, 0, 0, 0, 0]]));
+    const k = H.tally.get(killer), v = H.tally.get(victim);
+    if (k && killer !== victim) {
+        k[1]++;
+        k[2]++;
+    }
+    v[3]++;
+    for (const g of games)
+        await g.saw([[victim, killer, g.id === victim ? kind : 0]], g === H ? { sb: [...H.tally.values()] } : {});
+}
+
+// A room of players (names, the host first) whose games report a match.
+async function room(w, names, opts = {}) {
+    const H = await w.host(names[0], { pk: KEYS[0], ...opts });
+    const all = [H];
+    for (const [i, n] of names.slice(1).entries())
+        all.push(await w.join(n, H, { pk: KEYS[i + 1], password: opts.password }));
+    const rules = { mode: opts.mode || 0x10, sl: opts.sl ?? 25, tl: opts.tl || 0 };
+    for (const g of all) {
+        g.since = Date.now();
+        await g.report({ rules });
+    }
+    // The lobby looks as soon as its status changes.
+    await w.turn(0);
+    return { H, all, rules };
+}
+
+const component = c => [c, ...(c.components || []).flatMap(component), ...(c.accessory ? [c.accessory] : [])];
+const parts = body => body.components.flatMap(component);
+const textOf = body => parts(body).filter(c => c.type === 10).map(c => c.content).join("\n");
+const buttons = body => parts(body).filter(c => c.type === 2);
+
+// Discord's rules for a message with IS_COMPONENTS_V2 (developers/components/
+// reference and resources/message in discord-api-docs).
+function fitsDiscord(body) {
+    assert.equal(body.flags, 1 << 15, "IS_COMPONENTS_V2");
+    assert.equal(body.content, undefined, "no content with components v2");
+    assert.equal(body.embeds, undefined, "no embeds with components v2");
+    assert.deepEqual(body.allowed_mentions, { parse: [] });
+    const all = parts(body);
+    assert.ok(all.length <= 40, `${all.length} components, 40 at most`);
+    assert.ok(textOf(body).length <= 4000, "4000 characters of text at most");
+    for (const c of all) {
+        if (c.type === 9) {
+            assert.ok(c.components.length >= 1 && c.components.length <= 3, "a section has 1 to 3 texts");
+            assert.ok(c.components.every(t => t.type === 10));
+            assert.ok(c.accessory && [2, 11].includes(c.accessory.type));
+        }
+        if (c.type === 1)
+            assert.ok(c.components.length >= 1 && c.components.length <= 5, "an action row has 1 to 5 buttons");
+        if (c.type === 2) {
+            assert.equal(c.style, 5, "link buttons only");
+            assert.ok(c.label.length <= 80);
+            assert.match(c.url, /^https:\/\//);
+            assert.ok(c.url.length <= 512);
+            assert.equal(c.custom_id, undefined);
+        }
+        if (c.type === 11)
+            assert.match(c.media.url, /^https:\/\//);
+        if (c.type === 10)
+            assert.ok(!c.content.includes(UPDATED), "the updated time put in");
+    }
+}
+
+await check("nothing goes to Discord without a token or webhook, and a webhook must be Discord's", async () => {
+    const w = await new World(newEnv({ DISCORD_BOT_TOKEN: "" })).start();
+    await room(w, ["Raven", "Mara"]);
+    await w.turn(MIN);
+    assert.equal(discord.calls.length, 0);
+    assert.equal(target({ DISCORD_GAMES_WEBHOOK: "https://evil.test/api/webhooks/1/abc" }, "GAMES"), null);
+    assert.equal(target({ DISCORD_BOT_TOKEN: "t", DISCORD_GAMES_CHANNEL: "general" }, "GAMES"), null);
+    assert.deepEqual(target({ DISCORD: "0", DISCORD_BOT_TOKEN: "t", DISCORD_GAMES_CHANNEL: "123456789" }, "GAMES"), null);
+    const hook = "https://discord.com/api/webhooks/123456789012345678/" + "x".repeat(68);
+    assert.deepEqual(target({ DISCORD_GAMES_WEBHOOK: hook + "?wait=true", DISCORD_BOT_TOKEN: "t", DISCORD_GAMES_CHANNEL: "123456789" }, "GAMES"),
+                     { hook }, "a webhook wins, without its query");
+});
+
+await check("a game is posted once a person has been in its room 30 s, as one card with Watch and Join", async () => {
+    const w = await new World(newEnv()).start();
+    const { H } = await room(w, ["Raven", "Mara", "Kell"]);
+    await w.turn(20 * SEC);
+    assert.equal(discord.posts().length, 0, "not before 30 s");
+    await w.turn(11 * SEC);
+    const posts = discord.posts();
+    assert.equal(posts.length, 1);
+    const p = posts[0];
+    assert.equal(p.url, "https://discord.com/api/v10/channels/1554660174776500224/messages");
+    assert.equal(p.headers.Authorization, "Bot test-token");
+    assert.match(p.headers["User-Agent"], /^DiscordBot \(https:\/\/jediknight\.zone, [0-9]+\)$/);
+    assert.ok(p.body.enforce_nonce && p.body.nonce.length <= 25, "a nonce, so a post sent again is the same message");
+    fitsDiscord(p.body);
+    const t = textOf(p.body);
+    assert.match(t, /^-# 🟢 \*\*LIVE\*\* · Jedi Knight · Nar Shaddaa$/m);
+    assert.match(t, /^## Nar Shaddaa Loading Terminal$/m);
+    assert.match(t, /^t\\_Room$/m, "the room's name, escaped");
+    assert.match(t, /^Free-for-all · first to \*\*25\*\* · Force rank 4$/m);
+    assert.match(t, /👥 \*\*3 \/ 8\*\* playing/);
+    assert.match(t, /Counts for the leaderboard · Join needs Jedi Knight on a computer · Watch works on phones · updated <t:[0-9]+:R>/);
+    const [watch, join] = buttons(p.body);
+    assert.deepEqual([watch.label, watch.url], ["Watch", `https://beta.example.test/#watch-${H.room}`]);
+    assert.deepEqual([join.label, join.url], ["Join game", `https://beta.example.test/#join-${H.room}`]);
+    const thumb = parts(p.body).find(c => c.type === 11);
+    assert.equal(thumb.media.url, "https://beta.example.test/rooms/nar-shaddaa.df7543fa.webp", "a retail level: the room's picture");
+    assert.ok(logged.some(l => /^discord: room [0-9]+: card [0-9]+ posted$/.test(l)));
+});
+
+await check("a card is edited when what it shows changes, at most once every 5 s, never posted again", async () => {
+    const w = await new World(newEnv()).start();
+    const { all } = await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    assert.equal(discord.posts().length, 1);
+    await w.turn(2 * SEC);
+    assert.equal(discord.edits().length, 0, "nothing changed");
+    await killAll(all, 2, 1);
+    await w.turn(1 * SEC);
+    assert.equal(discord.edits().length, 0, "not within 5 s of the post");
+    await w.turn(3 * SEC);
+    const e = discord.edits();
+    assert.equal(e.length, 1);
+    assert.equal(e[0].url, `https://discord.com/api/v10/channels/1554660174776500224/messages/${discord.posts()[0].body.id || [...discord.messages.keys()][0]}`);
+    fitsDiscord(e[0].body);
+    assert.match(textOf(e[0].body), /🥇 \*\*Raven ⭐\*\* 1\n🥈 \*\*Mara\*\* 0/, "the host has a star");
+    assert.match(textOf(e[0].body), /-# Last kill: Raven killed Mara with a lightsaber · <t:[0-9]+:R>/);
+    for (let i = 0; i < 4; i++) {
+        await killAll(all, 2, 1);
+        await w.turn(1 * SEC);
+    }
+    assert.equal(discord.edits().length, 1, "kills within 5 s wait");
+    await w.turn(2 * SEC);
+    assert.equal(discord.edits().length, 2);
+    assert.match(textOf(discord.edits()[1].body), /🔥 \*\*Raven\*\* is on a 5-kill streak/);
+    await w.turn(30 * SEC);
+    assert.equal(discord.edits().length, 2, "nothing more to show");
+    assert.equal(discord.posts().length, 1, "one card, ever");
+});
+
+await check("rooms with a password, and rooms with only bots, get no card; one alone is waiting", async () => {
+    const w = await new World(newEnv()).start();
+    await room(w, ["Raven", "Mara"], { password: "sesame" });
+    await room(w, ["Bot_Red", "Bot_Blue"]);
+    const solo = await w.host("Kell", { pk: KEYS[2] });
+    await w.turn(0);
+    await w.turn(40 * SEC);
+    const posts = discord.posts();
+    assert.equal(posts.length, 1, "only the room with a person and no password");
+    const t = textOf(posts[0].body);
+    assert.match(t, /^-# 🟡 \*\*WAITING FOR PLAYERS\*\* · Jedi Knight · Nar Shaddaa$/m);
+    assert.match(t, /👥 \*\*1 \/ 8\*\* here · room for 7 more · opened <t:[0-9]+:R>/);
+    assert.deepEqual(buttons(posts[0].body).map(b => b.label), ["Join game", "Watch"], "Join first while it waits");
+    assert.ok(buttons(posts[0].body)[0].url.endsWith(`#join-${solo.room}`));
+});
+
+await check("a person who leaves before 30 s takes the card with them; a game gone before then is never posted", async () => {
+    const w = await new World(newEnv()).start();
+    const H = await w.host("Raven", { pk: KEYS[0] });
+    await w.turn(0);
+    await w.turn(10 * SEC);
+    await w.say(H.ws, "leave");
+    await w.turn(30 * SEC);
+    assert.equal(discord.calls.length, 0);
+    assert.equal(w.lobby.discord.cards.size, 0);
+});
+
+await check("a room that closes folds its card to one line, then links its match's page once it's saved", async () => {
+    const w = await new World(newEnv()).start();
+    const { H, all, rules } = await room(w, ["Raven", "Mara", "Kell"]);
+    await w.turn(31 * SEC);
+    skew += 3 * MIN;
+    for (let i = 0; i < 3; i++)
+        await killAll(all, 2, 1);
+    await killAll(all, 3, 2);
+    await H.report({ end: "level", rules });
+    for (const g of all.slice(1))
+        await g.report({ end: "level" });
+    await w.turn(6 * SEC);
+    let last = discord.edits().at(-1);
+    assert.match(textOf(last.body), /^-# 🏁 \*\*LEVEL OVER\*\* · Jedi Knight · Nar Shaddaa$/m);
+    assert.match(textOf(last.body), /🏆 \*\*Raven\*\* won \*\*Nar Shaddaa Loading Terminal\*\*, 3 to 1/);
+    for (const g of [...all].reverse())
+        await w.say(g.ws, "leave");
+    skew += 16 * SEC;
+    await w.alarm();
+    await w.turn(6 * SEC);
+    last = discord.edits().at(-1);
+    fitsDiscord(last.body);
+    assert.equal(last.body.components[0].accent_color, 0x4e5058, "grey");
+    assert.match(textOf(last.body), /^-# 🏁 \*\*ENDED\*\* · Jedi Knight · Nar Shaddaa · [0-9]+ min$/m);
+    assert.match(textOf(last.body), /^🏆 \*\*Raven\*\* won \*\*Nar Shaddaa Loading Terminal\*\*, 3 to 1$/m);
+    const match = w.env.LADDER.db.prepare("SELECT MAX(id) AS id FROM matches").get().id;
+    assert.ok(match > 0, "the match was saved");
+    const page = buttons(last.body);
+    assert.deepEqual(page.map(b => [b.label, b.url]), [["Match page", `https://beta.example.test/match/${match}`]]);
+    await w.turn(10 * MIN);
+    assert.equal(w.lobby.discord.cards.size, 0, "forgotten");
+    assert.equal(discord.posts().filter(p => p.url.endsWith("/1554660174776500224/messages")).length, 1);
+});
+
+await check("a match that counts is posted to the results channel once its final score screen is in, one that doesn't isn't", async () => {
+    const w = await new World(newEnv()).start();
+    const { H, all, rules } = await room(w, ["Raven", "Mara", "Kell"]);
+    skew += 3 * MIN;
+    for (let i = 0; i < 3; i++)
+        await killAll(all, 2, 1);
+    await H.report({ end: "level", rules });
+    for (const g of all.slice(1))
+        await g.report({ end: "level" });
+    skew += 16 * SEC;
+    await w.alarm();
+    const match = w.env.LADDER.db.prepare("SELECT MAX(id) AS id FROM matches").get().id;
+    assert.ok(match > 0);
+    const results = () => discord.posts().filter(p => p.url.endsWith("/1037451039672111137/messages"));
+    await w.turn(10 * SEC);
+    assert.equal(results().length, 0, "it waits for the score screen");
+    await w.turn(11 * SEC);
+    assert.equal(results().length, 0, "none yet at 20 s");
+    w.env.LADDER.db.prepare(`INSERT INTO match_shots (id, match_id, slot, player_id, taken, secs, final, w, h, bytes, thumb_bytes, added_at)
+                             VALUES ('x', ?, 0, 1, 1, 1, 1, 640, 480, 1, 1, 1)`).run(match);
+    await w.turn(20 * SEC);
+    const r = results();
+    assert.equal(r.length, 1);
+    assert.equal(r[0].body.content, `🏆 **Raven** won **Nar Shaddaa Loading Terminal** · Jedi Knight · 3 players · 3 min\nhttps://beta.example.test/match/${match}`);
+    assert.deepEqual(r[0].body.allowed_mentions, { parse: [] });
+    assert.equal(r[0].body.flags, undefined, "a plain message, so Discord shows the page's preview");
+    await w.turn(5 * MIN);
+    assert.equal(results().length, 1, "once");
+
+    discord.reset();
+    const bots = await room(w, ["Raven", "Bot_Red"]);
+    skew += 3 * MIN;
+    await killAll(bots.all, 2, 1);
+    await bots.H.report({ end: "level", rules: bots.rules });
+    await bots.all[1].report({ end: "level" });
+    skew += 16 * SEC;
+    await w.alarm();
+    await w.turn(2 * MIN);
+    assert.equal(results().length, 0, "a match with a bot doesn't count, so it isn't posted");
+});
+
+await check("with no final score screen, a match is posted after 90 s anyway", async () => {
+    const w = await new World(newEnv({ DISCORD_GAMES_CHANNEL: "" })).start();
+    const { H, all, rules } = await room(w, ["Raven", "Mara"]);
+    skew += 3 * MIN;
+    await killAll(all, 2, 1);
+    await H.report({ end: "level", rules });
+    await all[1].report({ end: "level" });
+    skew += 16 * SEC;
+    await w.alarm();
+    for (let i = 0; i < 4; i++)
+        await w.turn(20 * SEC);
+    assert.equal(discord.posts().length, 0, "not at 80 s");
+    await w.turn(11 * SEC);
+    assert.equal(discord.posts().length, 1);
+    assert.equal(discord.edits().length, 0, "no game cards without their channel");
+});
+
+await check("a lobby that restarts goes on editing the same card", async () => {
+    const storage = new FakeStorage();
+    const env = newEnv();
+    const w = await new World(env, storage).start();
+    const { all } = await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    assert.equal(discord.posts().length, 1);
+    const w2 = await new World(env, storage).start(w.ctx.sockets);
+    await w2.turn(6 * SEC);
+    await killAll(all.map(g => Object.assign(g, { world: w2 })), 2, 1);
+    await w2.turn(6 * SEC);
+    assert.equal(discord.posts().length, 1, "not posted again");
+    assert.ok(discord.edits().length >= 1);
+    assert.ok(discord.edits().every(e => e.url.endsWith("/" + [...discord.messages.keys()][0])));
+});
+
+await check("the channel's posts and edits stay under 30 a minute, and Discord's 429 is waited out", async () => {
+    const w = await new World(newEnv()).start();
+    const rooms = [];
+    for (let i = 0; i < 6; i++)
+        rooms.push(await room(w, [`P${i}a`, `P${i}b`]));
+    for (let s = 0; s < 120; s++) {
+        for (const r of rooms)
+            await killAll(r.all, 2, 1);
+        await w.turn(1 * SEC);
+    }
+    const times = discord.calls.map(c => c.at);
+    for (const t of times)
+        assert.ok(times.filter(x => x >= t && x < t + MIN).length <= 30, "30 in any minute at most");
+    const perCard = new Map();
+    for (const e of discord.edits()) {
+        const id = e.url.split("/").pop();
+        if (perCard.has(id))
+            assert.ok(e.at - perCard.get(id) >= 5 * SEC, "5 s between a card's edits");
+        perCard.set(id, e.at);
+    }
+    assert.equal(discord.posts().length, 6);
+    assert.equal(perCard.size, 6, "every card was edited");
+
+    for (let i = 0; i < 12; i++)
+        await w.turn(10 * SEC);
+    discord.reset();
+    discord.answers.push([429, { message: "You are being rate limited.", retry_after: 3.5, global: false }, { "Retry-After": "4" }]);
+    await killAll(rooms[0].all, 2, 1);
+    await w.turn(6 * SEC);
+    assert.equal(discord.calls.length, 1);
+    await w.turn(2 * SEC);
+    assert.equal(discord.calls.length, 1, "waits out retry_after");
+    await w.turn(2 * SEC);
+    assert.equal(discord.calls.length, 2);
+    assert.ok(logged.some(l => l === "discord: rate limited for 4 s"));
+});
+
+await check("a deleted card is left alone, and a refused token turns the channel off", async () => {
+    const w = await new World(newEnv()).start();
+    const { all } = await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    discord.messages.clear();
+    await killAll(all, 2, 1);
+    await w.turn(6 * SEC);
+    await killAll(all, 2, 1);
+    await w.turn(6 * SEC);
+    assert.equal(discord.edits().length, 1, "after a 404, no more edits");
+    assert.equal(discord.posts().length, 1, "and no new card");
+
+    discord.reset();
+    discord.answers.push([401, { code: 0, message: "401: Unauthorized" }]);
+    await room(w, ["Kell", "Ree"]);
+    await w.turn(31 * SEC);
+    await room(w, ["Jan", "Ors"]);
+    await w.turn(31 * SEC);
+    assert.equal(discord.calls.length, 1, "nothing more after a 401");
+});
+
+await check("a webhook posts with JK Zone Bot's name and never posts a card twice", async () => {
+    const hook = "https://discord.com/api/webhooks/123456789012345678/" + "x".repeat(68);
+    const w = await new World(newEnv({ DISCORD_GAMES_WEBHOOK: hook })).start();
+    const { all } = await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    const [p] = discord.posts();
+    assert.equal(p.url, hook + "?wait=true&with_components=true");
+    assert.equal(p.body.username, "JK Zone Bot");
+    assert.equal(p.headers.Authorization, undefined);
+    await killAll(all, 2, 1);
+    await w.turn(6 * SEC);
+    assert.equal(discord.edits()[0].url, `${hook}/messages/${[...discord.messages.keys()][0]}?with_components=true`);
+
+    discord.reset();
+    discord.answers.push([502, null]);
+    await room(w, ["Kell", "Ree"]);
+    await w.turn(31 * SEC);
+    await w.turn(60 * SEC);
+    assert.equal(discord.posts().length, 1, "a webhook post that may have gone through isn't sent again");
+});
+
+await check("a bot's post that got no answer is sent again with the same nonce, so it stays one message", async () => {
+    const w = await new World(newEnv()).start();
+    discord.answers.push("throw");
+    await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    await w.turn(11 * SEC);
+    const posts = discord.posts();
+    assert.equal(posts.length, 2);
+    assert.equal(posts[0].body.nonce, posts[1].body.nonce);
+    assert.equal(discord.messages.size, 1);
+});
+
+await check("team games show the teams; a level from the Level Library has its screenshot", async () => {
+    const g = {
+        id: 7, name: "Mara's Game", game: "mots", map: "roof.jkl", title: "Coruscant Rooftops", episode: "ROOF_12.GOO", mod: "",
+        locked: false, players: 4, max: 8, names: ["Mara", "Kell", "Tristamus", "Ree"], rank: 8, spect: 1, watching: 5,
+        live: { mode: 0x1 | 0x10 | 0x8, sl: 50, tl: 20, at: 1796695000000, count: 120,
+                sb: [["Mara", 11, 11, 2, 1], ["Tristamus", 10, 10, 3, 3], ["Kell", 8, 8, 4, 1], ["Ree", 3, 3, 9, 3]],
+                teams: [0, 24, 0, 19, 0] },
+    };
+    const components = gameCard(g, { opened: 1796694000000 }, "https://jediknight.zone", "https://jediknight.zone/levels/s/12-1.jpg", n => n);
+    const body = { flags: 1 << 15, allowed_mentions: { parse: [] }, components: JSON.parse(JSON.stringify(components).split(UPDATED).join("<t:1:R>")) };
+    fitsDiscord(body);
+    const t = textOf(body);
+    assert.equal(components[0].accent_color, 0x6fb3e0);
+    assert.match(t, /^-# 🟢 \*\*LIVE\*\* · Mysteries of the Sith · Sith: Asteroid$/m);
+    assert.match(t, /^Team play · first team to \*\*50\*\* · \*\*20\*\* minute limit · Force rank 8$/m);
+    assert.match(t, /^🟥 \*\*Red 24\*\* · 🟦 \*\*Blue 19\*\*\n-# Red: Mara ⭐ 11, Kell 8 · Blue: Tristamus 10, Ree 3$/m);
+    assert.match(t, /⏱️ ends <t:1796696200:R>/);
+    assert.match(t, /👀 \*\*5\*\* watching/);
+    const index = levelIndex([{ id: 12, sh: 3, g: [{ n: "roof.goo", lv: ["roof.jkl"] }] }, { id: 13, sh: 0, g: [{ n: "other.goo" }] }]);
+    assert.equal(findLevel(index, { episode: "ROOF_12.GOO", map: "roof.jkl" }), 12, "saved as <name>_<id>");
+    assert.equal(findLevel(index, { episode: "roof.goo", map: "ROOF.JKL" }), 12);
+    assert.equal(findLevel(index, { episode: "roof.goo", map: "other.jkl" }), 0, "another level of that GOB");
+    assert.equal(findLevel(index, { episode: "other.goo", map: "x.jkl" }), 0, "no screenshot");
+});
+
+await check("names can't format, mention or link, and a full game greys out Join", async () => {
+    assert.equal(md("**x**_[a](b)@everyone<@1>#1:"), "\\*\\*x\\*\\*\\_\\[a\\]\\(b\\)\\@everyone\\<\\@1\\>\\#1\\:");
+    const g = {
+        id: 9, name: "discord.gg/abc", game: "jk1", map: "m5.jkl", episode: "JK1MP", mod: "SBX", locked: false,
+        players: 2, max: 2, names: ["@everyone", ""], rank: -1, spect: 0,
+        live: { mode: 0, sl: 0, tl: 0, at: 1, count: 120, sb: [["@everyone", 2, 2, 0, 0], ["evil.com/x", 1, 1, 0, 0]] },
+    };
+    const name = n => (n && !/\.(com|gg)\b/.test(n) ? n : "Anonymous");
+    const t = textOf({ components: gameCard(g, { opened: 1 }, "https://jediknight.zone", "", name) });
+    assert.match(t, /^## Blades of Death$/m, "a retail level's name");
+    assert.match(t, /^Untitled game · \*\*SBX\*\*$/m, "a room name that's a link isn't shown");
+    assert.match(t, /\\@everyone/);
+    assert.match(t, /🥈 \*\*Anonymous\*\* 1/);
+    const b = buttons({ components: gameCard(g, { opened: 1 }, "https://jediknight.zone", "", name) });
+    assert.deepEqual(b.map(x => [x.label, !!x.disabled]), [["Watching is off", true], ["Join game · Full", true]]);
+    const r = resultPost(5, { title: "Hutt Palace", game: "mots", players: 4, secs: 754, mode: 0x1, rows: [{ team: 3, won: 1, place: 1 }], detail: { teams: [0, 3, 0, 9, 0] } }, "https://jediknight.zone", n => n);
+    assert.equal(r.content, "🏆 **Blue team** won **Hutt Palace** · Mysteries of the Sith · 4 players · 13 min\nhttps://jediknight.zone/match/5");
+    const ended = endedCard({ game: "jk1", window: "Free Demo Room", opened: 0, endedAt: 31 * MIN, title: "Bespin Mining Station" }, "https://x.test");
+    assert.match(textOf({ components: ended }), /^-# 🏁 \*\*ENDED\*\* · Jedi Knight · Free Demo Room · 31 min\n\*\*Bespin Mining Station\*\*$/);
+});
+
+console.log(`\n${failed ? `${failed} failed, ` : ""}${passed} passed`);
+process.exit(failed ? 1 : 0);
