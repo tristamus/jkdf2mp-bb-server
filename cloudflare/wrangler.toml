@@ -262,3 +262,7 @@ STATUS_MIN_MS = "1000"
 # LEVELS_DF2 = "0"
 # LEVELS_DF2_PER_DAY = "150"
 # LEVELS_DF2_MAX_MB = "32"
+# A new value here has the job read jkdf2.net's folders again at once, not at
+# their daily time (levels.js): for a file uploaded since. The same value
+# again does nothing.
+LEVELS_DF2_REREAD = "2026-12-08"
