@@ -447,8 +447,10 @@ prints in `wrangler.toml`. The lobby makes the tables itself (`SCHEMA` in `src/l
 npx wrangler d1 create jkdf2mp-ladder
 ```
 
-To post each match to a Discord channel, make a webhook for the channel in Discord (channel
-settings, Integrations, Webhooks) and give its address to the lobby as a secret. It's posted for
+The old Discord post (below) is off and stays off: JK Zone Bot (below, "JK Zone Bot in Discord")
+posts the matches that count instead. To post each match to a Discord channel the old way, make a
+webhook for the channel in Discord (channel settings, Integrations, Webhooks) and give its address
+to the lobby as a secret. It's posted for
 matches of three players or more (`DISCORD_MIN_PLAYERS`) that ran two minutes, with the scoreboard
 and a link to the match's page (`MATCH_LINKS`, else `SITE`). Names are players' own words, so the
 post can't mention anyone.
@@ -798,6 +800,49 @@ calls to D1 (one to ask, two to take it), and each one shown is one, which reads
   delete). Its player takes it off on the match's page, from the same browser or another of theirs.
 - The count behind the 8 GB (`shot_total`) follows what the lobby adds and takes off. Rows deleted
   by hand need it set right (above), and bytes left in the bucket by a failed delete aren't in it.
+
+## JK Zone Bot in Discord
+
+Since kit 272 (Antonio, 2026-12-08), `src/discord.js` keeps a card in a Discord channel for each game
+in the rooms (the Jedi Knight Dark Forces II server's #activegames), and posts each match that counts
+to another (its #jk). Nothing goes anywhere until a channel has a way in:
+
+- a bot: its token as the `DISCORD_BOT_TOKEN` secret, and the channels' IDs as
+  `DISCORD_GAMES_CHANNEL` and `DISCORD_RESULTS_CHANNEL` (secrets or dashboard variables, so they can
+  change without a deploy). The bot needs View Channel, Send Messages, Embed Links and Read Message
+  History in both. Its posts are rate-limited as the bot's own, and a post that got no answer is
+  sent again with the same nonce, which Discord takes as the same message.
+- or a webhook for each, `DISCORD_GAMES_WEBHOOK` and `DISCORD_RESULTS_WEBHOOK` (secrets), which win
+  over the bot. Its posts are signed JK Zone Bot. A webhook's post that got no answer is never sent
+  again, so a game whose first post was lost has no card. Discord limits webhooks by address, which
+  is Cloudflare's, shared with other sites.
+
+`DISCORD = "0"` turns both off. Links go to `DISCORD_LINKS`, else `MATCH_LINKS`, else `SITE`.
+
+A card is one message for one room, from its first 30 s with a person in it
+(`DISCORD_AFTER_MS`): a room with a password, or with only bots in it, gets none. Every change
+after that is an edit of the same message, never a second one: its ID is kept with the room
+(`dc:<room>` in the lobby's storage), so a lobby that restarts goes on editing it. What it shows is
+the lobby's own status (the same as the room windows): the level and its picture (the Level
+Library's first screenshot, else the room window's), the mod and rules, the scoreboard or teams
+(the host has a star), the run of kills going and the last kill, players and watchers, the clock,
+and Watch (`#watch-<room>`) and Join game (`#join-<room>`) links. It's edited when that changes, at
+most once every 5 s a card (`DISCORD_EVERY_MS`, Antonio's pick), and the channel's posts and edits
+together stay under 30 in any minute (`DISCORD_PER_MIN`) and under what Discord's rate limit
+headers say, so with many games each card is edited a little less often. A level that ended shows
+its winner until the next starts, and the one after shows it as the last level. When the room
+closes, the card folds to one grey line (the winner, how long it ran) and gets a Match page link
+once the match is saved. A room that gets a password folds to a line that says so. A card someone
+deleted in Discord is left alone, and a 401 or 403 turns its channel off until the lobby restarts.
+
+A match that counts (standings: not with a password, a bot or on a co-op level) is posted once
+it's saved, as one line (the winner, level, game, players, length) and its page's address, which
+Discord shows with the page's preview. The preview's picture is the match's final score screen,
+which comes after the match is saved, so the post waits for it: it looks 20, 40 and 60 s after,
+and posts at 90 s without it. Names are players' own words: Discord's markdown in them is escaped,
+a name that reads as a web address shows as Anonymous, and no post can mention anyone.
+
+`node test/discord.mjs` checks it, with Discord's API stood in for.
 
 ## Who's in a room
 
