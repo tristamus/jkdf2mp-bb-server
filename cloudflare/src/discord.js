@@ -144,6 +144,19 @@ const RETAIL = {
     },
 };
 
+// The retail episodes' titles, as the room window's Info has them
+// (RETAIL_LEVELS in index.html).
+const EPISODES = {
+    jk1mpdem: "Jedi Knight Multiplayer Demo", jk1mp: "Jedi Training", jk1ctf: "Jedi Capture the Flag",
+    jk1: "The Force Within", jkm_mp: "Sith Multiplayer Duel", jkm_kfy: "Kill The Fool With The Ysalamiri",
+    jkm_saber: "Sith Lightsaber Training", jkm: "Mysteries of the Sith",
+};
+// Host > Advanced's roleplay box (jkRoleplay.h in the OpenJKDF2 fork).
+const MODE_ROLEPLAY = 0x800000;
+// The score lines: this many rows, then the rest on one small line.
+const ROWS = 12;
+const NB = "\u00a0";
+
 function episodeKey(episode) {
     return String(episode || "").replace(/\.(gob|goo)$/i, "").toLowerCase();
 }
@@ -189,8 +202,10 @@ export function md(text) {
     return String(text).replace(/[\\`*_~|<>[\]()@#:.!-]/g, "\\$&");
 }
 
-function stamp(ms) {
-    return `<t:${Math.floor(ms / 1000)}:R>`;
+// A Discord time stamp: each reader's app shows it in their own time zone,
+// and counts R ("in 13 minutes") on by itself; t is the clock time.
+function stamp(ms, style = "R") {
+    return `<t:${Math.floor(ms / 1000)}:${style}>`;
 }
 
 // A short fingerprint of what a card last showed (FNV-1a), kept with it so a
@@ -295,10 +310,72 @@ function link(label, emoji, url, disabled = false) {
 // UPDATED here, put in as it's sent (so it doesn't make a card look changed).
 export const UPDATED = "@@UPDATED@@";
 
-export function gameCard(g, card, site, pic, name) {
+function episodeText(g) {
+    return EPISODES[episodeKey(g.episode)] || String(g.episode || "unknown");
+}
+
+// The Info's Mode row.
+function modeText(g, v) {
+    if (v && v.nocount === "coop")
+        return "Co-op";
+    const mode = v ? v.mode : 0;
+    return (isCtf(g) ? "Capture the Flag" : mode & MODE_TEAMS ? "Teams" : "Free-for-all") +
+           (mode & MODE_COG_SCORES && !isCtf(g) ? ", scored by the level" : "");
+}
+
+// The teams on the scoreboard, the leader first.
+function teamsOf(v) {
+    if (!v || !(v.mode & MODE_TEAMS) || !Array.isArray(v.teams) || !Array.isArray(v.sb))
+        return [];
+    return [1, 2, 3, 4].filter(t => t < TEAMS.length && (v.sb.some(r => r[4] === t) || v.teams[t]))
+        .sort((a, b) => (v.teams[b] || 0) - (v.teams[a] || 0));
+}
+
+// The Info's Player / Score / Kills / Deaths table, lined up (Antonio,
+// 2026-12-08: "The kills and deaths should be aligned better"). Discord's
+// letters aren't all one width, so each row is an emoji (all drawn one size),
+// then the three numbers in code badges (one width a character) padded to 3
+// with no-break spaces, then the name in the card's own letters. Team games
+// mark each row with its team, as the Info's chips; others with a medal.
+export function scoreRows(g, v, name) {
+    const teams = teamsOf(v);
+    const host = g.names && g.names.length ? g.names[0] : null;
+    const pad = x => String(x).replace(/`/g, "'").slice(0, 4).padStart(3, NB);
+    const nums = (a, b, c) => "`" + pad(a) + "` `" + pad(b) + "` `" + pad(c) + "`";
+    const list = teams.length
+        ? teams.flatMap(t => v.sb.filter(r => r[4] === t).map(r => [TEAM_SQUARE[t], r]))
+        : v.sb.map((r, i) => [MEDALS[i] || "▫️", r]);
+    const lines = [`🏆 ${nums("PTS", "K", "D")} Player`];
+    for (const [mark, r] of list.slice(0, ROWS))
+        lines.push(`${mark} ${nums(r[1], r[2], r[3])} **${md(name(r[0]) || "Player")}**` +
+                   (host !== null && r[0] === host ? " ⭐" : ""));
+    const rest = list.slice(ROWS);
+    if (rest.length)
+        lines.push("-# Then " + rest.slice(0, MORE_NAMES).map(([, r]) => `${md(name(r[0]) || "Player")} ${r[1]} (${r[2]}/${r[3]})`).join(" · ") +
+                   (rest.length > MORE_NAMES ? ` · and ${rest.length - MORE_NAMES} more` : ""));
+    lines.push("-# PTS score · K kills · D deaths" + (host !== null && v.sb.some(r => r[0] === host) ? " · ⭐ host" : ""));
+    return lines.join("\n");
+}
+
+// The Info's Leaderboard row.
+function boardText(v, now) {
+    if (!v)
+        return "";
+    if (v.nocount === "bots")
+        return "Doesn't count: a bot is in the game";
+    if (v.nocount === "coop")
+        return "Co-op level: doesn't count";
+    if (v.nocount)
+        return "";
+    if (v.count && !v.over && now - v.at < v.count * 1000)
+        return `Counts for the leaderboard after ${plural(Math.round(v.count / 60), "minute", "minutes")}`;
+    return "Counts for the leaderboard";
+}
+
+export function gameCard(g, card, site, pic, name, now = Date.now()) {
     const v = g.live || null;
     const title = levelTitle(g);
-    const teams = v && (v.mode & MODE_TEAMS) && Array.isArray(v.teams);
+    const teams = teamsOf(v);
     const waiting = g.players <= 1;
     const over = !!(v && v.over);
     const full = g.max > 0 && g.players >= g.max;
@@ -314,16 +391,20 @@ export function gameCard(g, card, site, pic, name) {
         sub.push(`**${md(g.mod)}**`);
     else if (isDemo(g))
         sub.push("free demo");
-    const mode = v ? v.mode : 0;
-    const rules = [isCtf(g) ? "Capture the Flag" : teams ? "Team play" : "Free-for-all"];
+    else
+        sub.push("no mod");
+    // The Info's Rules: mode, limits, Max Force rank, private duels, roleplay.
+    const rules = [modeText(g, v)];
     if (v && v.sl)
-        rules.push(`${teams ? "first team to" : "first to"} **${v.sl}**`);
-    if (v && v.tl)
-        rules.push(`**${v.tl}** minute limit`);
-    if (mode & MODE_COG_SCORES && !isCtf(g))
-        rules.push("scored by the level");
+        rules.push(`${teams.length ? "first team to" : "first to"} **${v.sl}**`);
+    if (v)
+        rules.push(v.tl ? `**${v.tl}** min limit` : "no time limit");
     if (g.rank >= 0)
-        rules.push(`Force rank ${g.rank}`);
+        rules.push(`Max Force rank ${g.rank}`);
+    if (v && v.duels)
+        rules.push("private duels on");
+    if (v && v.mode & MODE_ROLEPLAY)
+        rules.push("roleplay on");
     const top = [text(`-# ${head.join(" · ")}`), text(`## ${md(title)}`), text(`${sub.join(" · ")}\n${rules.join(" · ")}`)];
     const parts = [];
     if (pic)
@@ -333,32 +414,34 @@ export function gameCard(g, card, site, pic, name) {
 
     const sb = v && Array.isArray(v.sb) ? v.sb : [];
     const board = [];
-    // The scoreboard, live or as the level ended.
-    let scores = "";
-    if (teams && sb.length) {
-        const shown = v.teams.map((s, t) => [t, s]).filter(([t]) => t > 0 && t < TEAMS.length && sb.some(r => r[4] === t))
-            .sort((a, b) => b[1] - a[1]);
-        const line = shown.map(([t, s]) => `${TEAM_SQUARE[t]} **${TEAMS[t]} ${s}**`).join(" · ");
-        const each = shown.map(([t]) => `${TEAMS[t]}: ` + sb.filter(r => r[4] === t).slice(0, 8).map(r => `${who(r[0])} ${r[1]}`).join(", "));
-        scores = `${line}\n-# ${each.join(" · ")}`;
-    } else if (sb.length) {
-        const lines = sb.slice(0, 3).map((r, i) => `${MEDALS[i]} **${who(r[0])}** ${r[1]}`);
-        const rest = sb.slice(3);
-        if (rest.length)
-            lines.push("-# Then " + rest.slice(0, MORE_NAMES).map(r => `${who(r[0])} ${r[1]}`).join(" · ") +
-                       (rest.length > MORE_NAMES ? ` · and ${rest.length - MORE_NAMES} more` : ""));
-        scores = lines.join("\n");
+    // The clock: when the level ends (each reader's app counts it down, in
+    // their own time zone) and how much of its time limit has been played.
+    if (v && !over && !waiting) {
+        let clock;
+        if (v.tl) {
+            const ends = v.at + v.tl * 60000;
+            const gone = Math.min(v.tl, Math.max(0, Math.floor((now - v.at) / 60000)));
+            clock = `⏱️ **Ends ${stamp(ends)}** (${stamp(ends, "t")}) · ${gone} of ${v.tl} min played`;
+        } else {
+            clock = `⏱️ **${v.pl && v.pl.n > 1 ? "Level started" : "Started"} ${stamp(v.at)}** · no time limit`;
+        }
+        if (teams.length)
+            clock += "\n" + teams.map(t => `${TEAM_SQUARE[t]} **${TEAMS[t]} ${v.teams[t] || 0}**`).join(" · ");
+        board.push(clock);
+    } else if (over && teams.length) {
+        board.push(teams.map(t => `${TEAM_SQUARE[t]} **${TEAMS[t]} ${v.teams[t] || 0}**`).join(" · "));
     }
     if (over) {
         // Who won, then the final scoreboard under it.
         const r = resultOf(v, title, name);
         if (r)
-            board.push(`🏆 ${resultText(r)}`);
-        const next = v.pl && v.pl.next && !linkish(v.pl.next) ? `-# Up next: ${md(v.pl.next)}` : "";
-        if (scores || next)
-            board.push([scores, next].filter(Boolean).join("\n"));
-    } else if (scores) {
-        board.push(scores);
+            board.unshift(`🏆 ${resultText(r)}`);
+        if (sb.length)
+            board.push(scoreRows(g, v, name));
+        if (v.pl && v.pl.next && !linkish(v.pl.next))
+            board.push(`-# Up next: ${md(v.pl.next)}`);
+    } else if (sb.length) {
+        board.push(scoreRows(g, v, name));
     } else if (g.names && g.names.length) {
         const names = g.names.slice(0, 3 + MORE_NAMES).map(who);
         board.push(`${waiting ? "Here" : "Playing"}: ${names.join(", ")}` +
@@ -373,12 +456,16 @@ export function gameCard(g, card, site, pic, name) {
             const how = k ? `${md(name(k))} killed ${md(name(d))}${KILL_WITH[kind] || ""}` : `${md(name(d))} died`;
             lines.push(`-# Last kill: ${how} · ${stamp(at)}`);
         }
+        if (card.last)
+            lines.push(`🏁 Last level: ${resultText(card.last)}`);
+        // The Info's Playlist line.
+        if (v.pl && v.pl.n > 1) {
+            const next = v.pl.i + 1 < v.pl.n || v.pl.loop ? (v.pl.next && !linkish(v.pl.next) ? md(v.pl.next) : "the next level") : "";
+            lines.push(`-# Playlist: level ${Math.min(v.pl.i + 1, v.pl.n)} of ${v.pl.n} · ` + (next ? `Up next: ${next}` : "this is its last level"));
+        }
         if (lines.length)
             board.push(lines.join("\n"));
     }
-    if (!over && card.last)
-        board.push(`🏁 Last level: ${resultText(card.last)}` +
-                   (v && v.pl && v.pl.next && !linkish(v.pl.next) ? `\n-# Up next: ${md(v.pl.next)}` : ""));
     if (board.length) {
         parts.push(separator());
         for (const b of board)
@@ -395,11 +482,7 @@ export function gameCard(g, card, site, pic, name) {
         counts.push(`👥 **${g.players}${g.max ? ` / ${g.max}` : ""}** playing${full ? ", full" : ""}`);
         if (g.watching)
             counts.push(`👀 **${g.watching}** watching`);
-        if (v && v.tl && !over)
-            counts.push(`⏱️ ends ${stamp(v.at + v.tl * 60000)}`);
-        else if (v && !over)
-            counts.push(`⏱️ ${v.pl && v.pl.n > 1 ? "level started" : "started"} ${stamp(v.at)}`);
-        else
+        if (!v)
             counts.push(`⏱️ opened ${stamp(card.opened)}`);
     }
     parts.push(separator(), text(counts.join(" · ")));
@@ -408,13 +491,12 @@ export function gameCard(g, card, site, pic, name) {
     const join = link(full ? "Join game · Full" : "Join game", "⚔️", `${site}/#join-${g.id}`, full);
     parts.push({ type: 1, components: waiting ? [join, watch] : [watch, join] });
 
+    // The Info's other rows: Leaderboard, Episode, Relay, Password.
     const foot = [];
-    if (v && v.nocount === "bots")
-        foot.push("Doesn't count: a bot is in the game");
-    else if (v && v.nocount === "coop")
-        foot.push("Co-op level: doesn't count");
-    else if (v && v.count)
-        foot.push("Counts for the leaderboard");
+    const board2 = boardText(v, now);
+    if (board2)
+        foot.push(board2);
+    foot.push(`Episode: ${md(episodeText(g))}`, "OpenJKDF2 relay", "no password");
     if (isDemo(g))
         foot.push("Free in your browser: no copy of Jedi Knight needed", "Join needs a computer");
     else
@@ -426,9 +508,12 @@ export function gameCard(g, card, site, pic, name) {
     return [{ type: 17, accent_color: COLOR[g.game] || COLOR.jk1, components: parts }];
 }
 
-// A card once its game has ended: one line, the winner, its match's page.
+// A card once its game has ended: folded to a few lines, with when the game
+// started and ended (Antonio, 2026-12-08: "include what time that game/match
+// started and ended"), the winner, and its match's page.
 export function endedCard(card, site) {
-    const parts = [text(`-# 🏁 **ENDED** · ${gameName(card.game)} · ${card.window} · ${minutesText(card.endedAt - card.opened)}`)];
+    const parts = [text(`-# 🏁 **ENDED** · ${gameName(card.game)} · ${card.window}\n` +
+                        `-# Started ${stamp(card.opened, "t")} · ended ${stamp(card.endedAt, "t")} · ${minutesText(card.endedAt - card.opened)}`)];
     if (card.last)
         parts.push(text(`🏆 ${resultText(card.last)}`));
     else if (card.lead)

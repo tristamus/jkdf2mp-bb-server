@@ -357,10 +357,10 @@ await check("a game is posted once a person has been in its room 30 s, as one ca
     const t = textOf(p.body);
     assert.match(t, /^-# 🟢 \*\*LIVE\*\* · Jedi Knight · Nar Shaddaa$/m);
     assert.match(t, /^## Nar Shaddaa Loading Terminal$/m);
-    assert.match(t, /^t\\_Room$/m, "the room's name, escaped");
-    assert.match(t, /^Free-for-all · first to \*\*25\*\* · Force rank 4$/m);
+    assert.match(t, /^t\\_Room · no mod$/m, "the room's name, escaped");
+    assert.match(t, /^Free-for-all · first to \*\*25\*\* · no time limit · Max Force rank 4$/m);
     assert.match(t, /👥 \*\*3 \/ 8\*\* playing/);
-    assert.match(t, /Counts for the leaderboard · Join needs Jedi Knight on a computer · Watch works on phones · updated <t:[0-9]+:R>/);
+    assert.match(t, /Counts for the leaderboard( after 2 minutes)? · Episode: Jedi Training · OpenJKDF2 relay · no password · Join needs Jedi Knight on a computer · Watch works on phones · updated <t:[0-9]+:R>/);
     const [watch, join] = buttons(p.body);
     assert.deepEqual([watch.label, watch.url], ["Watch", `https://beta.example.test/#watch-${H.room}`]);
     assert.deepEqual([join.label, join.url], ["Join game", `https://beta.example.test/#join-${H.room}`]);
@@ -384,7 +384,7 @@ await check("a card is edited when what it shows changes, at most once every 5 s
     assert.equal(e.length, 1);
     assert.equal(e[0].url, `https://discord.com/api/v10/channels/1554660174776500224/messages/${discord.posts()[0].body.id || [...discord.messages.keys()][0]}`);
     fitsDiscord(e[0].body);
-    assert.match(textOf(e[0].body), /🥇 \*\*Raven ⭐\*\* 1\n🥈 \*\*Mara\*\* 0/, "the host has a star");
+    assert.match(textOf(e[0].body), /🥇 `\u00a0\u00a01` `\u00a0\u00a01` `\u00a0\u00a0[0-9]` \*\*Raven\*\* ⭐\n🥈 `\u00a0\u00a00` /, "the host has a star; numbers in badges of 3");
     assert.match(textOf(e[0].body), /-# Last kill: Raven killed Mara with a lightsaber · <t:[0-9]+:R>/);
     for (let i = 0; i < 4; i++) {
         await killAll(all, 2, 1);
@@ -441,7 +441,7 @@ await check("a room that closes folds its card to one line, then links its match
     let last = discord.edits().at(-1);
     assert.match(textOf(last.body), /^-# 🏁 \*\*LEVEL OVER\*\* · Jedi Knight · Nar Shaddaa$/m);
     assert.match(textOf(last.body), /🏆 \*\*Raven\*\* won \*\*Nar Shaddaa Loading Terminal\*\*, 3 to 1/);
-    assert.match(textOf(last.body), /🏆 [^\n]*\n🥇 \*\*Raven[^*]*\*\* 3\n🥈 /, "the final scoreboard is under who won");
+    assert.match(textOf(last.body), /🏆 [^\n]*\n🏆 `PTS`[^\n]*\n🥇 `\u00a0\u00a03` `[^`]*` `[^`]*` \*\*Raven[^\n]*\n🥈 /, "the final scoreboard is under who won");
     for (const g of [...all].reverse())
         await w.say(g.ws, "leave");
     skew += 16 * SEC;
@@ -450,7 +450,7 @@ await check("a room that closes folds its card to one line, then links its match
     last = discord.edits().at(-1);
     fitsDiscord(last.body);
     assert.equal(last.body.components[0].accent_color, 0x4e5058, "grey");
-    assert.match(textOf(last.body), /^-# 🏁 \*\*ENDED\*\* · Jedi Knight · Nar Shaddaa · [0-9]+ min$/m);
+    assert.match(textOf(last.body), /^-# 🏁 \*\*ENDED\*\* · Jedi Knight · Nar Shaddaa\n-# Started <t:[0-9]+:t> · ended <t:[0-9]+:t> · [0-9]+ min$/m);
     assert.match(textOf(last.body), /^🏆 \*\*Raven\*\* won \*\*Nar Shaddaa Loading Terminal\*\*, 3 to 1$/m);
     const match = w.env.LADDER.db.prepare("SELECT MAX(id) AS id FROM matches").get().id;
     assert.ok(match > 0, "the match was saved");
@@ -714,9 +714,10 @@ await check("team games show the teams; a level from the Level Library has its s
     const t = textOf(body);
     assert.equal(components[0].accent_color, 0x6fb3e0);
     assert.match(t, /^-# 🟢 \*\*LIVE\*\* · Mysteries of the Sith · Sith: Asteroid$/m);
-    assert.match(t, /^Team play · first team to \*\*50\*\* · \*\*20\*\* minute limit · Force rank 8$/m);
-    assert.match(t, /^🟥 \*\*Red 24\*\* · 🟦 \*\*Blue 19\*\*\n-# Red: Mara ⭐ 11, Kell 8 · Blue: Tristamus 10, Ree 3$/m);
-    assert.match(t, /⏱️ ends <t:1796696200:R>/);
+    assert.match(t, /^Teams · first team to \*\*50\*\* · \*\*20\*\* min limit · Max Force rank 8$/m);
+    assert.match(t, /^🟥 \*\*Red 24\*\* · 🟦 \*\*Blue 19\*\*\n🏆 `PTS` `\u00a0\u00a0K` `\u00a0\u00a0D` Player\n🟥 `\u00a011` `\u00a011` `\u00a0\u00a02` \*\*Mara\*\* ⭐\n🟥 `\u00a0\u00a08` `\u00a0\u00a08` `\u00a0\u00a04` \*\*Kell\*\*\n🟦 `\u00a010` `\u00a010` `\u00a0\u00a03` \*\*Tristamus\*\*\n🟦 `\u00a0\u00a03` `\u00a0\u00a03` `\u00a0\u00a09` \*\*Ree\*\*\n-# PTS score · K kills · D deaths · ⭐ host$/m,
+                 "the team scores, then a row a player by team, numbers lined up in badges of 3");
+    assert.match(t, /^⏱️ \*\*Ends <t:1796696200:R>\*\* \(<t:1796696200:t>\) · [0-9]+ of 20 min played$/m);
     assert.match(t, /👀 \*\*5\*\* watching/);
     const index = levelIndex([{ id: 12, sh: 3, g: [{ n: "roof.goo", lv: ["roof.jkl"] }] }, { id: 13, sh: 0, g: [{ n: "other.goo" }] }]);
     assert.equal(findLevel(index, { episode: "ROOF_12.GOO", map: "roof.jkl" }), 12, "saved as <name>_<id>");
@@ -737,13 +738,42 @@ await check("names can't format, mention or link, and a full game greys out Join
     assert.match(t, /^## Blades of Death$/m, "a retail level's name");
     assert.match(t, /^Untitled game · \*\*SBX\*\*$/m, "a room name that's a link isn't shown");
     assert.match(t, /\\@everyone/);
-    assert.match(t, /🥈 \*\*Anonymous\*\* 1/);
+    assert.match(t, /🥈 `\u00a0\u00a01` `\u00a0\u00a01` `\u00a0\u00a00` \*\*Anonymous\*\*/);
     const b = buttons({ components: gameCard(g, { opened: 1 }, "https://jediknight.zone", "", name) });
     assert.deepEqual(b.map(x => [x.label, !!x.disabled]), [["Watching is off", true], ["Join game · Full", true]]);
     const r = resultPost(5, { title: "Hutt Palace", game: "mots", players: 4, secs: 754, mode: 0x1, rows: [{ team: 3, won: 1, place: 1 }], detail: { teams: [0, 3, 0, 9, 0] } }, "https://jediknight.zone", n => n);
     assert.equal(r.content, "🏆 **Blue team** won **Hutt Palace** · Mysteries of the Sith · 4 players · 13 min\nhttps://jediknight.zone/match/5");
     const ended = endedCard({ game: "jk1", window: "Free Demo Room", opened: 0, endedAt: 31 * MIN, title: "Bespin Mining Station" }, "https://x.test");
-    assert.match(textOf({ components: ended }), /^-# 🏁 \*\*ENDED\*\* · Jedi Knight · Free Demo Room · 31 min\n\*\*Bespin Mining Station\*\*$/);
+    assert.match(textOf({ components: ended }), /^-# 🏁 \*\*ENDED\*\* · Jedi Knight · Free Demo Room\n-# Started <t:0:t> · ended <t:1860:t> · 31 min\n\*\*Bespin Mining Station\*\*$/);
+});
+
+await check("a card has every row of the room window's Info: K and D lined up, rules, playlist, episode; 32 players fit", async () => {
+    const at = 1796695000000;
+    const names = Array.from({ length: 32 }, (_, i) => `LongPlayerName${String(i).padStart(2, "0")}`);
+    const g = {
+        id: 9, name: "Big Game", game: "jk1", map: "lstg.jkl", title: "Lightsaber Training Grounds", episode: "SBX.GOB", mod: "SBX",
+        locked: false, players: 32, max: 32, names, rank: 8, spect: 1, watching: 3,
+        live: { mode: 0x8 | 0x10 | 0x800000, sl: 100, tl: 20, at, count: 120, duels: 1,
+                sb: names.map((n, i) => [n, 200 - i, 1000 - i, 100 + i, 0]),
+                pl: { i: 1, n: 4, next: "Battleground Jedi", loop: false } },
+    };
+    const early = textOf({ components: gameCard(g, { opened: at }, "https://jediknight.zone", "", n => n, at + 60000) });
+    assert.match(early, /^Free-for-all · first to \*\*100\*\* · \*\*20\*\* min limit · Max Force rank 8 · private duels on · roleplay on$/m);
+    assert.match(early, /^⏱️ \*\*Ends <t:1796696200:R>\*\* \(<t:1796696200:t>\) · 1 of 20 min played$/m);
+    assert.match(early, /^-# Playlist: level 2 of 4 · Up next: Battleground Jedi$/m);
+    assert.match(early, /^-# Counts for the leaderboard after 2 minutes · Episode: SBX\\.GOB · OpenJKDF2 relay · no password · /m);
+    assert.match(early, /^🥇 `200` `1000` `100` \*\*LongPlayerName00\*\* ⭐$/m, "a 4-digit number keeps its digits");
+    assert.match(early, /^▫️ `189` `989` `111` \*\*LongPlayerName11\*\*$/m, "12 rows");
+    assert.match(early, /^-# Then LongPlayerName12 188 \(988\/112\) · /m, "then the rest on one small line");
+    const later = gameCard(g, { opened: at }, "https://jediknight.zone", "", n => n, at + 5 * 60000);
+    assert.match(textOf({ components: later }), /^-# Counts for the leaderboard · Episode/m);
+    fitsDiscord({ flags: 1 << 15, allowed_mentions: { parse: [] }, components: JSON.parse(JSON.stringify(later).split(UPDATED).join("<t:1:R>")) });
+    const retail = { ...g, episode: "JK1MP.GOB", mod: "", live: { ...g.live, mode: 0, sl: 0, tl: 0, duels: 0, pl: undefined } };
+    const t = textOf({ components: gameCard(retail, { opened: at }, "https://jediknight.zone", "", n => n, at) });
+    assert.match(t, /^Big Game · no mod\nFree-for-all · no time limit · Max Force rank 8$/m);
+    assert.match(t, /^⏱️ \*\*Started <t:1796695000:R>\*\* · no time limit$/m);
+    assert.match(t, /Episode: Jedi Training · /);
+    assert.doesNotMatch(t, /Playlist/);
 });
 
 console.log(`\n${failed ? `${failed} failed, ` : ""}${passed} passed`);
