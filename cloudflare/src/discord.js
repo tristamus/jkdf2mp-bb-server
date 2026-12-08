@@ -491,6 +491,9 @@ export class DiscordCards {
         const env = lobby.env;
         this.games = target(env, "GAMES");
         this.results = target(env, "RESULTS");
+        // Where the cards go (the webhook's ID, or the bot's channel), kept
+        // with each card: one posted somewhere else can't be edited from here.
+        this.via = this.games ? (this.games.hook ? (this.games.hook.match(/\/webhooks\/(\d+)\//) || [])[1] || "" : this.games.channel) : "";
         this.site = String(env.DISCORD_LINKS || env.MATCH_LINKS || env.SITE || "https://jediknight.zone").replace(/\/+$/, "");
         // A tag of this lobby's for the posts' nonces, so a beta and the site
         // posting with one bot never take each other's for their own.
@@ -527,7 +530,15 @@ export class DiscordCards {
                     `results to ${this.results ? (this.results.hook ? "a webhook" : "channel " + this.results.channel) : "nowhere"}`);
         const storage = this.lobby.ctx.storage;
         const now = Date.now();
-        for (const [, card] of await storage.list({ prefix: "dc:" })) {
+        // Cards only when they have somewhere to go (results alone: none).
+        for (const [key, card] of this.games ? await storage.list({ prefix: "dc:" }) : []) {
+            // Posted with another webhook or channel (the setting changed):
+            // forgotten, so the game gets a card where they go now. The old
+            // one stays as it was last edited.
+            if (card.via !== this.via) {
+                storage.delete(key);
+                continue;
+            }
             Object.assign(card, { posting: false, sentAt: card.sentAt || 0, sent: card.sent || "", tries: 0 });
             // Its room closed while the lobby wasn't running.
             if (!card.endedAt && !this.lobby.rooms.has(card.room))
@@ -623,7 +634,7 @@ export class DiscordCards {
     save(card) {
         const { room, mid, opened, game, window, title, endedAt, match, last, lead, done, gone, sent, sentAt } = card;
         this.lobby.ctx.storage.put("dc:" + room, { room, mid, opened, game, window, title, endedAt, match, last, lead, done,
-                                                   gone, sent, sentAt });
+                                                   gone, sent, sentAt, via: this.via });
     }
 
     forget(card) {

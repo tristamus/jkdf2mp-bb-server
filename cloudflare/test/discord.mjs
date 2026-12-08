@@ -579,6 +579,30 @@ await check("a lobby that went to sleep leaves unchanged cards alone and still p
     assert.equal(results().length, 1, "once");
 });
 
+await check("cards posted with another webhook are left behind, and the game gets a card where they go now", async () => {
+    const storage = new FakeStorage();
+    const hookA = "https://discord.com/api/webhooks/111111111111111111/" + "a".repeat(68);
+    const hookB = "https://discord.com/api/webhooks/222222222222222222/" + "b".repeat(68);
+    const w = await new World(newEnv({ DISCORD_GAMES_WEBHOOK: hookA }), storage).start();
+    const { all } = await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    assert.equal(discord.posts().length, 1);
+    assert.ok(discord.posts()[0].url.startsWith(hookA));
+    const w2 = await new World(newEnv({ DISCORD_GAMES_WEBHOOK: hookB }), storage).start(w.ctx.sockets);
+    await w2.turn(0);
+    await w2.turn(SEC);
+    const posts = discord.posts();
+    assert.equal(posts.length, 2, "posted again, with the new webhook");
+    assert.ok(posts[1].url.startsWith(hookB));
+    await killAll(all.map(g => Object.assign(g, { world: w2 })), 2, 1);
+    await w2.turn(6 * SEC);
+    assert.ok(discord.edits().length >= 1 && discord.edits().every(e => e.url.startsWith(hookB)), "edits go to the new card only");
+    const w3 = await new World(newEnv({ DISCORD_GAMES_WEBHOOK: hookB }), storage).start(w.ctx.sockets);
+    await w3.turn(0);
+    await w3.turn(6 * SEC);
+    assert.equal(discord.posts().length, 2, "same webhook after a restart: the same card");
+});
+
 await check("the channel's posts and edits stay under 30 a minute, and Discord's 429 is waited out", async () => {
     const w = await new World(newEnv()).start();
     const rooms = [];
