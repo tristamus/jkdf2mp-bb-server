@@ -46,6 +46,7 @@
 
 import { MODE_TEAMS, MODE_SCORE_LIMIT, MODE_TIME_LIMIT, MODE_COG_SCORES, TEAMS, botName, winnerOf } from "./ladder.js";
 import { linkish } from "./chat.js";
+import { AVATAR_PNG } from "./discord-avatar.js";
 
 const API = "https://discord.com/api/v10";
 const HOOK_RE = /^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]{5,25}\/[A-Za-z0-9_-]{20,200}$/;
@@ -69,6 +70,10 @@ const TIMEOUT_MS = 15 * 1000;
 const RESULT_WAITS = [20, 40, 60, 90].map(s => s * 1000);
 // What a webhook's messages are signed with (a bot's are its own profile's).
 const NAME = "JK Zone Bot";
+// Its picture, on this Worker (avatarRoute), named on every webhook post:
+// a webhook's own picture is whatever was set on it in Discord, if anything.
+// A bot's posts show its app's picture instead.
+const AVATAR_PATH = "/discord/jk-zone-bot.png";
 const IS_COMPONENTS_V2 = 1 << 15;
 const COLOR = { jk1: 0xffcc66, mots: 0x6fb3e0, ended: 0x4e5058 };
 const TEAM_SQUARE = ["", "🟥", "🟨", "🟦", "🟩"];
@@ -438,6 +443,19 @@ export function resultPost(id, rec, site, name) {
 
 // Where a channel's messages go: { hook } or { bot, channel }, null for
 // nowhere.
+// GET /discord/jk-zone-bot.png: the bot's picture; null for any other path.
+export function avatarRoute(request, url) {
+    if (url.pathname !== AVATAR_PATH)
+        return null;
+    if (request.method !== "GET" && request.method !== "HEAD")
+        return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+    const body = Uint8Array.from(atob(AVATAR_PNG), c => c.charCodeAt(0));
+    return new Response(request.method === "HEAD" ? null : body, {
+        headers: { "Content-Type": "image/png", "Content-Length": String(body.length),
+                   "Cache-Control": "public, max-age=86400" },
+    });
+}
+
 export function target(env, kind) {
     if (String(env.DISCORD || "").trim() === "0")
         return null;
@@ -752,7 +770,7 @@ export class DiscordCards {
         try {
             if (first) {
                 if (t.hook)
-                    res = await this.call(lane, "POST", `${t.hook}?wait=true&with_components=true`, { ...json, username: NAME });
+                    res = await this.call(lane, "POST", `${t.hook}?wait=true&with_components=true`, { ...json, username: NAME, avatar_url: this.site + AVATAR_PATH });
                 else
                     res = await this.call(lane, "POST", `${API}/channels/${t.channel}/messages`,
                                           { ...json, nonce: `jkz${this.tag}${card.room}-${card.first % 100000}`, enforce_nonce: true }, t.bot);
@@ -829,7 +847,7 @@ export class DiscordCards {
                     // A webhook's post can't be told apart from a second one,
                     // so it's never sent twice.
                     this.drop(r);
-                    res = await this.call(lane, "POST", `${t.hook}?wait=true`, { ...r.body, username: NAME });
+                    res = await this.call(lane, "POST", `${t.hook}?wait=true`, { ...r.body, username: NAME, avatar_url: this.site + AVATAR_PATH });
                 } else {
                     res = await this.call(lane, "POST", `${API}/channels/${t.channel}/messages`,
                                           { ...r.body, nonce: `jkzr${this.tag}${r.id}`, enforce_nonce: true }, t.bot);

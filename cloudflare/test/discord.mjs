@@ -26,7 +26,7 @@ export async function resolve(specifier, context, next) {
 }`));
 const { FakeStorage, FakeCtx } = await import("./cfstub.mjs");
 const { Lobby } = await import("../src/lobby.js");
-const { gameCard, endedCard, levelIndex, findLevel, md, resultPost, target, UPDATED } = await import("../src/discord.js");
+const { gameCard, endedCard, levelIndex, findLevel, md, resultPost, target, avatarRoute, UPDATED } = await import("../src/discord.js");
 
 const logged = [];
 const realLog = console.log;
@@ -600,7 +600,13 @@ await check("a webhook posts with JK Zone Bot's name and never posts a card twic
     const [p] = discord.posts();
     assert.equal(p.url, hook + "?wait=true&with_components=true");
     assert.equal(p.body.username, "JK Zone Bot");
+    assert.equal(p.body.avatar_url, "https://beta.example.test/discord/jk-zone-bot.png");
     assert.equal(p.headers.Authorization, undefined);
+    const pic = avatarRoute(new Request("https://x.test/discord/jk-zone-bot.png"), new URL("https://x.test/discord/jk-zone-bot.png"));
+    assert.equal(pic.headers["Content-Type"], "image/png");
+    const png = pic.body;
+    assert.deepEqual([...png.slice(1, 4)], [80, 78, 71], "the picture is a PNG");
+    assert.equal(avatarRoute(new Request("https://x.test/discord/other.png"), new URL("https://x.test/discord/other.png")), null);
     await killAll(all, 2, 1);
     await w.turn(6 * SEC);
     assert.equal(discord.edits()[0].url, `${hook}/messages/${[...discord.messages.keys()][0]}?with_components=true`);

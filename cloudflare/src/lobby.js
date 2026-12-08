@@ -113,7 +113,7 @@ import { feedRoute, sayClean, WATCH_NAMES_MAX } from "./feed.js";
 import { imperialFeedRoute } from "./imperial-feed.js";
 import { engineFile } from "./engine.js";
 import { Ladder } from "./ladder.js";
-import { DiscordCards } from "./discord.js";
+import { DiscordCards, avatarRoute } from "./discord.js";
 import { Chat, linkish } from "./chat.js";
 import { addressKey } from "./address.js";
 import { ladderRoute } from "./ladder-pages.js";
@@ -264,6 +264,11 @@ export default {
         // redirect to another.
         if (url.pathname.startsWith("/e/"))
             return engineFile(request, env);
+        // JK Zone Bot's picture: Discord fetches it from the address its posts
+        // name, so like the engine's files it's served on every address.
+        const avatar = avatarRoute(request, url);
+        if (avatar)
+            return avatar;
         const to = movedTo(url, env.SITE, env.MOVED_FROM);
         if (to)
             return Response.redirect(to, movedStatus(env.MOVED_STATUS));
