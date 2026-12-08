@@ -838,6 +838,8 @@ export class Lobby extends DurableObject {
             this.sweepLater();
         if (this.nextExpiry())
             this.sweepLater(this.nextExpiry());
+        // JK Zone Bot's posts that were waiting for a time (src/discord.js).
+        this.discord.alarm();
     }
 
     // Looks for quiet connections and held seats that ran out at the time

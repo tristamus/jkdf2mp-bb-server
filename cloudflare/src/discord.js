@@ -193,6 +193,15 @@ function stamp(ms) {
     return `<t:${Math.floor(ms / 1000)}:R>`;
 }
 
+// A short fingerprint of what a card last showed (FNV-1a), kept with it so a
+// lobby that wakes up again doesn't send a card that hasn't changed.
+export function shown(key) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < key.length; i++)
+        h = Math.imul(h ^ key.charCodeAt(i), 0x01000193);
+    return `${key.length}:${(h >>> 0).toString(36)}`;
+}
+
 function minutesText(ms) {
     const min = Math.max(1, Math.round(ms / 60000));
     return min >= 90 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`;
@@ -324,23 +333,32 @@ export function gameCard(g, card, site, pic, name) {
 
     const sb = v && Array.isArray(v.sb) ? v.sb : [];
     const board = [];
-    if (over) {
-        const r = resultOf(v, title, name);
-        if (r)
-            board.push(`🏆 ${resultText(r)}` + (v.pl && v.pl.next && !linkish(v.pl.next) ? `\n-# Up next: ${md(v.pl.next)}` : ""));
-    } else if (teams && sb.length) {
+    // The scoreboard, live or as the level ended.
+    let scores = "";
+    if (teams && sb.length) {
         const shown = v.teams.map((s, t) => [t, s]).filter(([t]) => t > 0 && t < TEAMS.length && sb.some(r => r[4] === t))
             .sort((a, b) => b[1] - a[1]);
         const line = shown.map(([t, s]) => `${TEAM_SQUARE[t]} **${TEAMS[t]} ${s}**`).join(" · ");
         const each = shown.map(([t]) => `${TEAMS[t]}: ` + sb.filter(r => r[4] === t).slice(0, 8).map(r => `${who(r[0])} ${r[1]}`).join(", "));
-        board.push(`${line}\n-# ${each.join(" · ")}`);
+        scores = `${line}\n-# ${each.join(" · ")}`;
     } else if (sb.length) {
         const lines = sb.slice(0, 3).map((r, i) => `${MEDALS[i]} **${who(r[0])}** ${r[1]}`);
         const rest = sb.slice(3);
         if (rest.length)
             lines.push("-# Then " + rest.slice(0, MORE_NAMES).map(r => `${who(r[0])} ${r[1]}`).join(" · ") +
                        (rest.length > MORE_NAMES ? ` · and ${rest.length - MORE_NAMES} more` : ""));
-        board.push(lines.join("\n"));
+        scores = lines.join("\n");
+    }
+    if (over) {
+        // Who won, then the final scoreboard under it.
+        const r = resultOf(v, title, name);
+        if (r)
+            board.push(`🏆 ${resultText(r)}`);
+        const next = v.pl && v.pl.next && !linkish(v.pl.next) ? `-# Up next: ${md(v.pl.next)}` : "";
+        if (scores || next)
+            board.push([scores, next].filter(Boolean).join("\n"));
+    } else if (scores) {
+        board.push(scores);
     } else if (g.names && g.names.length) {
         const names = g.names.slice(0, 3 + MORE_NAMES).map(who);
         board.push(`${waiting ? "Here" : "Playing"}: ${names.join(", ")}` +
@@ -441,8 +459,6 @@ export function resultPost(id, rec, site, name) {
     return { content: `${line.join(" · ")}\n${site}/match/${id}`, allowed_mentions: { parse: [] } };
 }
 
-// Where a channel's messages go: { hook } or { bot, channel }, null for
-// nowhere.
 // GET /discord/jk-zone-bot.png: the bot's picture; null for any other path.
 export function avatarRoute(request, url) {
     if (url.pathname !== AVATAR_PATH)
@@ -456,6 +472,8 @@ export function avatarRoute(request, url) {
     });
 }
 
+// Where a channel's messages go: { hook } or { bot, channel }, null for
+// nowhere.
 export function target(env, kind) {
     if (String(env.DISCORD || "").trim() === "0")
         return null;
@@ -482,7 +500,7 @@ export class DiscordCards {
         this.everyMs = Math.max(1000, num(env.DISCORD_EVERY_MS, EVERY_MS));
         this.perMin = num(env.DISCORD_PER_MIN, PER_MIN);
         // room id -> its card: {room, mid ("" until posted), opened, game,
-        // window, title, posting, sentKey, sentAt, endedAt, match, last,
+        // window, title, posting, sent, sentAt, endedAt, match, last,
         // lead, done, gone}. Unposted ones ({first}) aren't kept.
         this.cards = new Map();
         // The two channels' turns: whether a request is out, until when
@@ -510,7 +528,7 @@ export class DiscordCards {
         const storage = this.lobby.ctx.storage;
         const now = Date.now();
         for (const [, card] of await storage.list({ prefix: "dc:" })) {
-            Object.assign(card, { posting: false, sentKey: "", sentAt: 0, tries: 0 });
+            Object.assign(card, { posting: false, sentAt: card.sentAt || 0, sent: card.sent || "", tries: 0 });
             // Its room closed while the lobby wasn't running.
             if (!card.endedAt && !this.lobby.rooms.has(card.room))
                 card.endedAt = now;
@@ -518,6 +536,8 @@ export class DiscordCards {
         }
         for (const [, r] of await storage.list({ prefix: "dcr:" }))
             this.queue.push(r);
+        if (this.games && this.cards.size)
+            this.readPictures();
         this.changed();
     }
 
@@ -538,6 +558,33 @@ export class DiscordCards {
             this.timer = null;
             this.tick();
         }, Math.max(0, at - Date.now()));
+    }
+
+    // The lobby object sleeps when nothing happens for a while, and a timer
+    // (later) doesn't wake it: its alarm does (Lobby.sweepLater, which keeps
+    // the earliest). For what has to happen at a time even if no one is in
+    // the lobby then: a card's first post and a match's post.
+    wake(at) {
+        if (typeof this.lobby.sweepLater === "function" && Number.isFinite(at))
+            this.lobby.sweepLater(Math.max(at, Date.now() + 1000));
+    }
+
+    // The lobby's alarm went off (Lobby.alarm).
+    alarm() {
+        this.changed();
+    }
+
+    // When the first person still in the room came in (seats' times, so it
+    // holds when the lobby wakes up again: a card not posted yet isn't kept).
+    personSince(room, g, now) {
+        if (!room || typeof this.lobby.seated !== "function")
+            return now;
+        let at = now;
+        this.lobby.seated(room).forEach(([, , seat], i) => {
+            if (i < g.names.length && !botName(g.names[i]) && seat && seat.at)
+                at = Math.min(at, seat.at);
+        });
+        return at;
     }
 
     // A room has closed (Lobby.endRoom): its card ends now.
@@ -574,8 +621,9 @@ export class DiscordCards {
     }
 
     save(card) {
-        const { room, mid, opened, game, window, title, endedAt, match, last, lead, done } = card;
-        this.lobby.ctx.storage.put("dc:" + room, { room, mid, opened, game, window, title, endedAt, match, last, lead, done });
+        const { room, mid, opened, game, window, title, endedAt, match, last, lead, done, gone, sent, sentAt } = card;
+        this.lobby.ctx.storage.put("dc:" + room, { room, mid, opened, game, window, title, endedAt, match, last, lead, done,
+                                                   gone, sent, sentAt });
     }
 
     forget(card) {
@@ -616,8 +664,8 @@ export class DiscordCards {
                     continue;
                 const room = this.lobby.rooms.get(g.id);
                 const seat = room && room.seats.get(1);
-                card = { room: g.id, mid: "", first: now, opened: (seat && seat.at) || now, game: g.game,
-                         window: roomWindow(g), title: levelTitle(g), posting: false, sentKey: "", sentAt: 0, tries: 0 };
+                card = { room: g.id, mid: "", first: this.personSince(room, g, now), opened: (seat && seat.at) || now, game: g.game,
+                         window: roomWindow(g), title: levelTitle(g), posting: false, sent: "", sentAt: 0, tries: 0 };
                 this.cards.set(g.id, card);
                 // Its picture's address is read now, by the time it's posted.
                 this.picture(g);
@@ -670,6 +718,11 @@ export class DiscordCards {
                 const due = Math.max(card.first + this.afterMs, card.retryAt || 0);
                 if (due > now) {
                     soon(due);
+                    this.wake(due);
+                    continue;
+                }
+                if (!this.pictureReady(g)) {
+                    soon(now + 500);
                     continue;
                 }
                 card.body = this.body(card, g);
@@ -680,8 +733,12 @@ export class DiscordCards {
             // Over 64 rooms, one may be missing from the status: left as it is.
             if (open && !g && !card.endedAt)
                 continue;
+            if (g && !card.endedAt && !card.done && !this.pictureReady(g)) {
+                soon(now + 500);
+                continue;
+            }
             card.body = this.body(card, g);
-            if (card.body.key === card.sentKey) {
+            if (shown(card.body.key) === card.sent) {
                 if (card.endedAt) {
                     // Folded: kept a while for its match's page.
                     if (card.match || now - card.endedAt >= ENDED_KEEP_MS)
@@ -715,11 +772,13 @@ export class DiscordCards {
                 continue;
             if (r.at > now) {
                 soon(r.at);
+                this.wake(r.at);
                 continue;
             }
             const free = this.free(rlane, now);
             if (free > now) {
                 soon(free);
+                this.wake(free);
                 break;
             }
             this.result(r, rlane);
@@ -794,8 +853,10 @@ export class DiscordCards {
                     console.log(`discord: room ${card.room}: posted, but no message ID came back`);
                 }
             }
-            card.sentKey = key;
+            card.sent = shown(key);
             card.sentAt = Date.now();
+            if (card.mid)
+                this.save(card);
         } else if (res.status === 429) {
             // Not taken: sent again once the lane is free.
         } else if (first && t.hook && (res.status === 0 || res.status >= 500)) {
@@ -927,6 +988,16 @@ export class DiscordCards {
 
     // A game's picture: its Level Library screenshot, else its room
     // window's picture ("" until the lobby has read which that is).
+    // Whether a game's picture is known yet (its lists read, or given up on):
+    // a card isn't sent before, or a lobby that has just woken up would send
+    // it once without its picture.
+    pictureReady(g) {
+        this.picture(g);
+        if (!this.pictures && this.lobby.env.ASSETS)
+            return false;
+        return retail(g) || !this.lobby.env.LEVELS || !!this.levels[g.game];
+    }
+
     picture(g) {
         if (!this.pictures)
             this.readPictures();
@@ -954,6 +1025,7 @@ export class DiscordCards {
             this.pictures = out;
             this.changed();
         }).catch(e => {
+            this.pictures = {};
             console.log(`discord: the room pictures weren't read (${e.message})`);
         }).finally(() => {
             this.loading.pictures = false;

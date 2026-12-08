@@ -441,6 +441,7 @@ await check("a room that closes folds its card to one line, then links its match
     let last = discord.edits().at(-1);
     assert.match(textOf(last.body), /^-# 🏁 \*\*LEVEL OVER\*\* · Jedi Knight · Nar Shaddaa$/m);
     assert.match(textOf(last.body), /🏆 \*\*Raven\*\* won \*\*Nar Shaddaa Loading Terminal\*\*, 3 to 1/);
+    assert.match(textOf(last.body), /🏆 [^\n]*\n🥇 \*\*Raven[^*]*\*\* 3\n🥈 /, "the final scoreboard is under who won");
     for (const g of [...all].reverse())
         await w.say(g.ws, "leave");
     skew += 16 * SEC;
@@ -532,6 +533,50 @@ await check("a lobby that restarts goes on editing the same card", async () => {
     assert.equal(discord.posts().length, 1, "not posted again");
     assert.ok(discord.edits().length >= 1);
     assert.ok(discord.edits().every(e => e.url.endsWith("/" + [...discord.messages.keys()][0])));
+});
+
+await check("a lobby that went to sleep leaves unchanged cards alone and still posts the match it was waiting on", async () => {
+    const storage = new FakeStorage();
+    const env = newEnv();
+    const w = await new World(env, storage).start();
+    const { H, all, rules } = await room(w, ["Raven", "Mara", "Kell"]);
+    // The 30 s wait goes by the seats, so it holds when the lobby restarts.
+    skew += 20 * SEC;
+    const w1 = await new World(env, storage).start(w.ctx.sockets);
+    await w1.turn(0);
+    await w1.turn(11 * SEC);
+    assert.equal(discord.posts().length, 1, "posted 30 s after the room opened, restart or not");
+    assert.ok(storage.alarm && storage.alarm <= Date.now() + 60 * SEC);
+    await w1.turn(6 * SEC);
+    const edits = discord.edits().length;
+    const w2 = await new World(env, storage).start(w.ctx.sockets);
+    await w2.turn(6 * SEC);
+    assert.equal(discord.edits().length, edits, "a card that hasn't changed isn't sent again after a restart");
+
+    for (const g of all)
+        g.world = w2;
+    skew += 3 * MIN;
+    for (let i = 0; i < 3; i++)
+        await killAll(all, 2, 1);
+    await H.report({ end: "level", rules });
+    for (const g of all.slice(1))
+        await g.report({ end: "level" });
+    skew += 16 * SEC;
+    await w2.alarm();
+    await w2.turn(0);
+    const saved = Date.now();
+    assert.ok(storage.alarm && storage.alarm <= saved + 21 * SEC, "the lobby's alarm is set for the match's first look");
+
+    // Asleep with no one connected: only the alarm wakes it, after the wait.
+    const results = () => discord.posts().filter(p => p.url.endsWith("/1037451039672111137/messages"));
+    const w3 = await new World(env, storage).start();
+    skew += 95 * SEC;
+    await w3.alarm();
+    for (let i = 0; i < 5; i++)
+        await w3.turn(SEC);
+    assert.equal(results().length, 1, "posted once the lobby woke up");
+    await w3.turn(2 * MIN);
+    assert.equal(results().length, 1, "once");
 });
 
 await check("the channel's posts and edits stay under 30 a minute, and Discord's 429 is waited out", async () => {
