@@ -592,7 +592,7 @@ await check("a subscription the push service says is gone is dropped; one refuse
     assert.equal(pushes.to(fine).length, 3);
 });
 
-await check("a test alert goes at once, at most every 15 s", async () => {
+await check("a test alert goes at once, at most once a minute, and says plainly what it is", async () => {
     const w = await new World(newEnv()).start();
     const s = newSub();
     await w.subscribe(s);
@@ -601,8 +601,12 @@ await check("a test alert goes at once, at most every 15 s", async () => {
     const [p] = pushes.to(s);
     assert.equal(p.msg.k, "test");
     assert.equal(p.msg.t, "Game alerts are on");
+    // No promise of a game to watch: Chrome flagged that as possible spam.
+    assert.ok(!/tap|watch/i.test(p.msg.b), p.msg.b);
     assert.equal((await w.api("/alerts/test", { endpoint: s.endpoint })).status, 429);
-    skew += 16 * SEC;
+    skew += 30 * SEC;
+    assert.equal((await w.api("/alerts/test", { endpoint: s.endpoint })).status, 429);
+    skew += 31 * SEC;
     pushes.answers = [410];
     const g = await w.api("/alerts/test", { endpoint: s.endpoint });
     assert.equal(g.status, 502);

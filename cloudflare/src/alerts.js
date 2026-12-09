@@ -56,7 +56,7 @@ const PER_TURN = 50;
 const MAX_FAILS = 3;
 // New subscriptions from one address: at most this many in 10 minutes.
 const NEW_PER_IP = 10;
-const TEST_EVERY_MS = 15 * 1000;
+const TEST_EVERY_MS = 60 * 1000;
 const QUIET_FROM = 23, QUIET_TO = 8;
 const SUBJECT = "https://jediknight.zone";
 // The push services browsers use (Chrome and Android's, Mozilla's, Apple's,
@@ -727,13 +727,16 @@ export class GameAlerts {
             this.saveSub(s);
             return json({ ok: true, until: s.mute });
         }
-        // test: one notification now, as a start alert looks.
+        // test: one notification now. Its text says plainly what it is: Chrome
+        // on Android runs a model on a notification's title, body and button
+        // text and flags what reads like bait ("Possible spam"), and a vague
+        // "Tap it to watch" with no game behind it was flagged (2026-12-09).
         if (now - (s.testAt || 0) < TEST_EVERY_MS)
             return json({ error: "slow down" }, 429);
         s.testAt = now;
         const r = await this.send(s, { kind: "test", room: 0, ttl: 300, urgency: "high", topic: "",
                                        text: JSON.stringify({ k: "test", t: "Game alerts are on",
-                                                              b: "This is how a game will look when it starts. Tap it to watch.",
+                                                              b: "When a game starts in the jediknight.zone rooms, its alert will show here.",
                                                               g: "test", u: "/", ts: now }) });
         return json({ ok: r.status >= 200 && r.status < 300, status: r.status }, r.status >= 200 && r.status < 300 ? 200 : 502);
     }
