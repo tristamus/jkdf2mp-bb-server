@@ -48,8 +48,9 @@
 //                                empty, room; badname for a name it didn't
 //                                take (a web address, or "(Enter)..."); crowd
 //                                for one past NAMES_MAX from its address in
-//                                the room; mod for a key it didn't take;
-//                                notice for an announcement it didn't take
+//                                the room; mod for a key that is wrong;
+//                                modwait (n s) for any key from an address
+//                                past MOD_TRIES wrong ones; notice for an announcement it didn't take
 //                                (too long, too many lines, not the owner's)
 //   chat reported <line id>
 //   chat mods <{mutes, reports, notice}>   a moderator's lists and the
@@ -1120,19 +1121,27 @@ export class Chat {
     }
 
     // chat mod <key>: the CHAT_MOD_KEY secret (or one of them, comma
-    // separated). The page has to be in a room's chat first.
+    // separated). The page has to be in a room's chat first. "chat no mod"
+    // only for a key that is wrong, as the page forgets the key on it: a page
+    // out of the chat hears nothing (it sends the key again with the next
+    // room's log), and one from an address past MOD_TRIES hears how long to
+    // wait (chat no modwait <s>) and keeps its key (2026-12-09: a Join game
+    // link's quick in and out made Antonio's page forget a good key).
     async modKey(ws, c, b64) {
         const key = fromB64(b64, 512);
         const m = c.chat;
         const keys = String(this.env.CHAT_MOD_KEY || "").split(",").map(k => k.trim()).filter(Boolean);
-        if (!m || key === null || !keys.length) {
+        if (!m)
+            return;
+        if (key === null || !keys.length) {
             this.lobby.send(ws, "chat no mod");
             return;
         }
         const now = Date.now();
         const tries = (this.modTries.get(m.h) || []).filter(t => now - t < MOD_TRIES_MS);
         if (tries.length >= MOD_TRIES) {
-            this.lobby.send(ws, "chat no mod");
+            const wait = Math.max(1, Math.ceil((tries[tries.length - MOD_TRIES] + MOD_TRIES_MS - now) / 1000));
+            this.lobby.send(ws, "chat no modwait " + wait);
             return;
         }
         const given = await sha256Hex(key);
