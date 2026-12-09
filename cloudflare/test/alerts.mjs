@@ -368,7 +368,7 @@ await check("the service worker, app manifest and icons are served; nothing else
         assert.equal(png.headers["Content-Type"], "image/png");
         assert.deepEqual([...png.body.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
     }
-    assert.ok(get("/icons/apple-touch-icon.png") && get("/icons/badge-96.png") && get("/icons/badge-jk-96.png"));
+    assert.ok(get("/icons/apple-touch-icon.png") && get("/icons/badge-96.png") && get("/icons/badge-ojk-96.png"));
     assert.equal(get("/icons/nope.png"), null);
     assert.equal(get("/icons/"), null);
     assert.equal(get("/sw.jsx"), null);
@@ -694,7 +694,7 @@ await check("the service worker shows each push, opens the game, mutes, and rene
         await run("push", { data: { json: () => ({ k: "start", t: "Live now: X", b: "a\nb", g: "game-4", u: "/#watch-4", i: "/rooms/x.webp", ts: 5 }) } });
         let [t, o] = shown.at(-1);
         assert.equal(t, "Live now: X");
-        assert.deepEqual({ ...o, data: undefined }, { body: "a\nb", icon: "/icons/icon-192.png", badge: "/icons/badge-jk-96.png", tag: "game-4",
+        assert.deepEqual({ ...o, data: undefined }, { body: "a\nb", icon: "/icons/icon-192.png", badge: "/icons/badge-ojk-96.png", tag: "game-4",
             renotify: true, silent: false, timestamp: 5, image: "/rooms/x.webp", data: undefined,
             actions: [{ action: "watch", title: "Watch" }, { action: "mute", title: "Mute 1 hour" }] });
         await run("push", { data: { json: () => ({ k: "over", t: "R won X", b: "", g: "game-4", u: "/match/7", m: "/match/7" }) } });
