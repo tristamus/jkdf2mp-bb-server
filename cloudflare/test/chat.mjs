@@ -341,7 +341,12 @@ await check("a moderator's key: a wrong one is turned down, a few at most", asyn
         await w.say(a, "chat mod " + b64("nope" + i));
     a.take();
     await w.say(a, "chat mod " + b64(KEY));
-    assert.deepEqual(chatOf(a.take()), [["no", "mod"]], "even the right one, after too many wrong");
+    const wait = chatOf(a.take());
+    assert.deepEqual(wait.map(([op, why]) => [op, why]), [["no", "modwait"]], "even the right one waits, after too many wrong");
+    assert.ok(Number(wait[0][2]) > 0 && Number(wait[0][2]) <= 600, "for at most 10 minutes: " + wait[0][2]);
+    later(10 * 60 * 1000 + 1000);
+    await w.say(a, "chat mod " + b64(KEY));
+    assert.equal(chatOf(a.take())[0][1].mod, 1, "and is taken once the wait is over");
     const b = await w.in("Rogue_Nine", { ip: "198.51.100.9" });
     b.take();
     await w.say(b, "chat mod " + b64(KEY));
@@ -354,6 +359,27 @@ await check("a moderator's key: a wrong one is turned down, a few at most", asyn
     const p = await w.in("Reader");
     assert.equal(chatOf(p.take()).find(([op]) => op === "log")[1].lines.at(-1).mod, 1);
     assert.deepEqual(refused(await w.talk(b, "see example.com")), ["link"], "no links from anyone");
+});
+
+await check("a moderator's key from a page out of the chat: no answer, so the page keeps it", async () => {
+    const w = await new World().start();
+    const a = await w.page("198.51.100.11");
+    a.take();
+    await w.say(a, "chat mod " + b64(KEY));
+    assert.deepEqual(chatOf(a.take()), [], "not in a room yet");
+    // In and out at once (a Join game link), and the key after the log.
+    await w.in("Rogue_Nine", { page: a });
+    await w.say(a, "chat out");
+    a.take();
+    await w.say(a, "chat mod " + b64(KEY));
+    assert.deepEqual(chatOf(a.take()), [], "out again");
+    // Nor counted as a wrong try.
+    for (let i = 0; i < 8; i++)
+        await w.say(a, "chat mod " + b64(KEY));
+    await w.in("Rogue_Nine", { page: a });
+    a.take();
+    await w.say(a, "chat mod " + b64(KEY));
+    assert.equal(chatOf(a.take())[0][1].mod, 1);
 });
 
 async function modWorld() {
