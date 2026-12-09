@@ -25,7 +25,7 @@ const SW_BODY = String.raw`
         const opts = {
             body: String(d.b || ""),
             icon: "/icons/icon-192.png",
-            badge: "/icons/badge-96.png",
+            badge: "/icons/badge-jk-96.png",
             tag: String(d.g || "jkzone"),
             renotify: loud,
             silent: !loud,
