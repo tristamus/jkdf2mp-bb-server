@@ -19,7 +19,8 @@
 //
 // What a card shows is the lobby's own status (Lobby.status), the same
 // that the landing page's room windows show: the level, its picture (the
-// Level Library's first screenshot, else the room window's picture), mod,
+// Level Library's first screenshot; for a retail level, the page's picture of
+// it, RETAIL_PICTURES; else the room window's picture), mod,
 // rules, scores, the latest kill and run of kills, players and watchers,
 // with Watch (#watch-<room>) and Join game (#join-<room>) links to the site.
 // It's a Components V2 message (flag IS_COMPONENTS_V2): a container with the
@@ -183,6 +184,11 @@ function isCtf(g) {
 
 function retail(g) {
     return Object.prototype.hasOwnProperty.call(RETAIL, episodeKey(g.episode));
+}
+
+// A retail level's key in the page's RETAIL_PICTURES: "<game>/<level file>".
+export function retailKey(g) {
+    return `${g.game === "mots" ? "mots" : "jk1"}/${String(g.map || "").toLowerCase().split(/[\\/]/).pop()}`;
 }
 
 // The level's name: the host's game's, else a retail level's, else its file.
@@ -643,7 +649,7 @@ export class DiscordCards {
         this.timer = null;
         this.timerAt = 0;
         this.lastTick = 0;
-        this.pictures = null;      // room window -> its picture's address
+        this.pictures = null;      // room window, or "<game>/<level file>" of a retail level -> its picture's address
         this.levels = {};          // game -> {index, at} (levelIndex)
         this.loading = {};
     }
@@ -1159,7 +1165,9 @@ export class DiscordCards {
         if (!this.pictures)
             this.readPictures();
         const room = (this.pictures && this.pictures[roomKey(g)]) || "";
-        if (retail(g) || !this.lobby.env.LEVELS)
+        if (retail(g))
+            return (this.pictures && this.pictures[retailKey(g)]) || room;
+        if (!this.lobby.env.LEVELS)
             return room;
         const list = this.levels[g.game];
         if (!list || Date.now() - list.at > LEVEL_LIST_MS)
@@ -1169,14 +1177,16 @@ export class DiscordCards {
     }
 
     // The room windows' pictures, as the page names them (ROOM_PICTURES in
-    // index.html, named by their content).
+    // index.html, named by their content), and the retail levels' pictures
+    // (RETAIL_PICTURES, by "<game>/<level file>": Antonio, 2026-12-09, a card
+    // for a vanilla map shows that level, not the room's picture).
     readPictures() {
         if (this.loading.pictures || !this.lobby.env.ASSETS)
             return;
         this.loading.pictures = true;
         this.lobby.env.ASSETS.fetch(new Request(this.site + "/index.html")).then(res => res.ok ? res.text() : "").then(html => {
             const out = {};
-            for (const [, key, file] of String(html).matchAll(/'(nar-shaddaa|sith-asteroid|bespin-demo)': '(rooms\/[A-Za-z0-9_.-]+\.(?:webp|jpg|png))'/g))
+            for (const [, key, file] of String(html).matchAll(/'(nar-shaddaa|sith-asteroid|bespin-demo|(?:jk1|mots)\/[a-z0-9_]+\.jkl)': '(rooms\/[A-Za-z0-9_.-]+\.(?:webp|jpg|png))'/g))
                 if (!out[key])
                     out[key] = `${this.site}/${file}`;
             this.pictures = out;
