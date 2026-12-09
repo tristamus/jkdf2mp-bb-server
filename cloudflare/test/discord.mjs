@@ -174,6 +174,11 @@ const PAGE = `var ROOM_PICTURES = {
         'nar-shaddaa': 'rooms/nar-shaddaa.df7543fa.webp',
         'sith-asteroid': 'rooms/sith-asteroid.b6474833.jpg',
         'bespin-demo': 'rooms/bespin-demo.8b363cd3.webp'
+      };
+      var RETAIL_PICTURES = {
+        'jk1/m10.jkl': 'rooms/level-jk1-m10.0123abcd.webp',
+        'mots/mdm02_freezer.jkl': 'rooms/level-mots-mdm02_freezer.89abcdef.webp',
+        'mots/msb1_home.jkl': 'rooms/level-mots-mdm15_homestead.4567cdef.webp'
       };`;
 
 function newEnv(more = {}) {
@@ -368,8 +373,20 @@ await check("a game is posted once a person has been in its room 30 s, as one ca
     assert.deepEqual([watch.label, watch.url], ["Watch", `https://beta.example.test/#watch-${H.room}`]);
     assert.deepEqual([join.label, join.url], ["Join game", `https://beta.example.test/#join-${H.room}`]);
     const thumb = parts(p.body).find(c => c.type === 11);
-    assert.equal(thumb.media.url, "https://beta.example.test/rooms/nar-shaddaa.df7543fa.webp", "a retail level: the room's picture");
+    assert.equal(thumb.media.url, "https://beta.example.test/rooms/nar-shaddaa.df7543fa.webp", "a retail level with no picture of its own: the room's");
     assert.ok(logged.some(l => /^discord: room [0-9]+: card [0-9]+ posted$/.test(l)));
+});
+
+await check("a retail level with a picture on the page shows it, by game and level file, in any case", async () => {
+    const w = await new World(newEnv()).start();
+    await room(w, ["Raven", "Mara"], { map: "M10.JKL", title: "Canyon Oasis" });
+    await w.turn(31 * SEC);
+    const thumb = parts(discord.posts()[0].body).find(c => c.type === 11);
+    assert.equal(thumb.media.url, "https://beta.example.test/rooms/level-jk1-m10.0123abcd.webp");
+    assert.equal(thumb.description, "Canyon Oasis");
+    const { retailKey } = await import("../src/discord.js");
+    assert.equal(retailKey({ game: "mots", map: "MSB1_Home.jkl" }), "mots/msb1_home.jkl");
+    assert.equal(retailKey({ game: "jk1", map: "m10.jkl" }), "jk1/m10.jkl");
 });
 
 await check("a card is edited when what it shows changes, at most once every 5 s, never posted again", async () => {
