@@ -835,6 +835,14 @@ closes, the card folds to one grey line (the winner, how long it ran) and gets a
 once the match is saved. A room that gets a password folds to a line that says so. A card someone
 deleted in Discord is left alone, and a 401 or 403 turns its channel off until the lobby restarts.
 
+A card's first post is one plain line (the level, game, rules, players, "Watch from your phone"),
+and the first edit, 5 s later, makes that same message the card. Discord's phone notifications show
+a message's text, and a card (components v2) has none, so without the line a card's push came
+through blank (Antonio's phone, 2026-12-09; discord-api-docs #7854, Discord's fix has no date).
+Discord lets an edit make a message a card, never the other way, so it's still one message for one
+game. If Discord ever refuses that edit, the line stays and the next games' cards are posted as
+cards. `DISCORD_PUSH_TEXT = "0"` posts the card at once.
+
 A match that counts (standings: not with a password, a bot or on a co-op level) is posted once
 it's saved, as one line (the winner, level, game, players, length) and its page's address, which
 Discord shows with the page's preview. The preview's picture is the match's final score screen,
@@ -843,6 +851,42 @@ and posts at 90 s without it. Names are players' own words: Discord's markdown i
 a name that reads as a web address shows as Anonymous, and no post can mention anyone.
 
 `node test/discord.mjs` checks it, with Discord's API stood in for.
+
+## Game alerts
+
+`src/alerts.js` sends the site's own notifications (Web Push) to phones and computers that turned
+them on in the page's Game alerts window (Antonio, 2026-12-09: alerts to get people watching from
+their phones). No push service charges for this, and no account is needed. It's off until the
+`ALERTS_VAPID` secret holds the site's key pair: `"<public> <private>"`, both base64url (a P-256
+key: the 65-byte public point and the 32-byte private value). Without it `/alerts/key` answers 404
+and the page shows no button. A new key pair ends every subscription made with the old one. Make
+one with `node -e` and Node's `crypto.generateKeyPairSync("ec", { namedCurve: "P-256" })` (JWK x, y,
+d), and set it with `npx wrangler secret put ALERTS_VAPID` (`--env beta` for the test address).
+
+The page subscribes with the public key and sends the subscription and its choices to
+`POST /alerts/subscribe`: Jedi Knight, Mysteries of the Sith, only games with 2 or more people, and
+quiet at night (11 PM to 8 AM in the phone's time zone). The lobby keeps them in its storage
+(`al:s:<hash of the address>`), at most 1000 (`ALERTS_MAX`), and takes only addresses of the push
+services browsers use (Google's, Mozilla's, Apple's, Microsoft's) and only from the site's own pages.
+One address can add 10 in 10 minutes. A subscription the push service says is gone (404, 410), or
+that it refuses three times in a row, is dropped.
+
+A game gets one alert for each subscription that wants it, the same rooms as JK Zone Bot's cards (no
+password, a person in it for 30 s, `ALERTS_AFTER_MS`) that can be watched: the level, game, rules,
+players and scores, the card's picture, and Watch (`/#watch-<room>`). Android and computers then get
+the same notification changed quietly as the game goes (one tag a game): the scores at most every
+2 minutes (`ALERTS_EVERY_MS`), who won when the level ends (with its match page once it's saved,
+20 s at most), "Game over" when the room closes without that. An iPhone shows every push as a new
+notification, so it only gets the first. Mute 1 hour on a notification (`POST /alerts/mute`) stops
+a phone's alerts for an hour; `POST /alerts/test` sends one at once (at most every 15 s).
+
+An iPhone gets web notifications only from a site added to its Home Screen (iOS 16.4 or later), so
+the Worker also serves the app manifest (`/app.webmanifest`), its icons (`/icons/...`) and the
+service worker (`/sw.js`, `src/alerts-sw.js`). The service worker only shows pushes and opens what
+they link to: it has no fetch handler, so it never stands between the page and its files.
+
+`node test/alerts.mjs` checks it (pushes decrypted as a browser does), `node test/webpush.mjs` the
+encryption and signature against RFC 8291's own example.
 
 ## Who's in a room
 

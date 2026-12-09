@@ -27,6 +27,16 @@
 // row of link buttons. Discord's <t:...:R> timestamps (started, ends, last
 // kill, updated) count on in each reader's Discord without edits.
 //
+// A phone's notification of a card had no words (Antonio, 2026-12-09: a
+// blank push from JK Zone Bot): Discord's pushes show a message's text, and
+// a card (IS_COMPONENTS_V2) has none, only components (discord-api-docs
+// #7854, a fix planned with no date). A message can be made a card by an
+// edit, never the other way, so a card's first post is one plain line
+// (pushLine: the level, game, rules, players, "Watch from your phone") and
+// the first edit, EVERY_MS later, makes that same message the card: the
+// push says what the game is and it's still one message for one game.
+// DISCORD_PUSH_TEXT = "0" posts the card at once, as before.
+//
 // A match that counts (standings) is posted once it's saved: one line (the
 // winner, the level, the game, players and length) and its page's address,
 // which Discord shows with the page's own preview (og: title, description
@@ -75,6 +85,8 @@ const NAME = "JK Zone Bot";
 // A bot's posts show its app's picture instead.
 const AVATAR_PATH = "/discord/jk-zone-bot.png";
 const IS_COMPONENTS_V2 = 1 << 15;
+// A first post's line (pushLine) is cut to this many characters.
+const PUSH_MAX = 300;
 const COLOR = { jk1: 0xffcc66, mots: 0x6fb3e0, ended: 0x4e5058 };
 const TEAM_SQUARE = ["", "🟥", "🟨", "🟦", "🟩"];
 const KILL_WITH = ["", " with a lightsaber", " with a shot", " with an explosion", " with the Force", ""];
@@ -191,7 +203,7 @@ function roomKey(g) {
     return isDemo(g) ? "bespin-demo" : g.game === "mots" ? "sith-asteroid" : "nar-shaddaa";
 }
 
-function gameName(game) {
+export function gameName(game) {
     return game === "mots" ? "Mysteries of the Sith" : "Jedi Knight";
 }
 
@@ -315,7 +327,7 @@ function episodeText(g) {
 }
 
 // The Info's Mode row.
-function modeText(g, v) {
+export function modeText(g, v) {
     if (v && v.nocount === "coop")
         return "Co-op";
     const mode = v ? v.mode : 0;
@@ -533,6 +545,35 @@ export function privateCard(card) {
     ] }];
 }
 
+// A card's first post (see the top): what the game is, in plain words for
+// a phone's notification, which shows markdown and time stamps as typed.
+// Names are the cards' (name: no web addresses); nothing in it can mention
+// or link.
+export function pushLine(g, name) {
+    const plain = s => String(s).replace(/[<>`|\\]/g, "").replace(/\s+/g, " ").trim();
+    const v = g.live || null;
+    const t = levelTitle(g);
+    const title = plain(linkish(t) ? "a level" : t) || "a level";
+    const game = gameName(g.game) + (g.mod && !linkish(g.mod) ? ` · ${plain(g.mod)}` : isDemo(g) ? " · free demo" : "");
+    const count = `${g.players}${g.max ? `/${g.max}` : ""}`;
+    const names = (g.names || []).map(n => plain(name(n)));
+    let line;
+    if (g.players <= 1) {
+        line = `🟡 ${names[0] || "Someone"} is hosting ${title} · ${game} · waiting for players, ${count} · Join from a computer`;
+    } else if (v && v.over) {
+        line = `🏁 Level over on ${title} · ${game} · ${count} here`;
+    } else {
+        let rules = modeText(g, v);
+        if (v && v.sl)
+            rules += `, ${v.mode & MODE_TEAMS ? "first team to" : "first to"} ${v.sl}`;
+        const shown = names.slice(0, 3);
+        const more = g.players - shown.length;
+        line = `🟢 LIVE · ${title} · ${game} · ${rules} · ${count} playing: ${shown.join(", ")}` +
+               (more > 0 ? ` and ${more} more` : "") + (g.spect ? " · Watch from your phone" : "");
+    }
+    return line.length > PUSH_MAX ? line.slice(0, PUSH_MAX - 1) + "…" : line;
+}
+
 // The line posted for a match that counts, with its page's address.
 export function resultPost(id, rec, site, name) {
     const title = rec.title || rec.map || "a level";
@@ -587,9 +628,12 @@ export class DiscordCards {
         this.afterMs = num(env.DISCORD_AFTER_MS, AFTER_MS);
         this.everyMs = Math.max(1000, num(env.DISCORD_EVERY_MS, EVERY_MS));
         this.perMin = num(env.DISCORD_PER_MIN, PER_MIN);
+        // Cards first posted as a line of text (pushLine), "0" for not.
+        this.pushText = String(env.DISCORD_PUSH_TEXT ?? "").trim() !== "0";
         // room id -> its card: {room, mid ("" until posted), opened, game,
         // window, title, posting, sent, sentAt, endedAt, match, last,
-        // lead, done, gone}. Unposted ones ({first}) aren't kept.
+        // lead, done, gone, plain (posted as a line, not a card yet)}.
+        // Unposted ones ({first}) aren't kept.
         this.cards = new Map();
         // The two channels' turns: whether a request is out, until when
         // Discord said to wait, the times of the last minute's requests.
@@ -717,9 +761,9 @@ export class DiscordCards {
     }
 
     save(card) {
-        const { room, mid, opened, game, window, title, endedAt, match, last, lead, done, gone, sent, sentAt } = card;
+        const { room, mid, opened, game, window, title, endedAt, match, last, lead, done, gone, sent, sentAt, plain } = card;
         this.lobby.ctx.storage.put("dc:" + room, { room, mid, opened, game, window, title, endedAt, match, last, lead, done,
-                                                   gone, sent, sentAt, via: this.via });
+                                                   gone, sent, sentAt, plain: !!plain, via: this.via });
     }
 
     forget(card) {
@@ -822,6 +866,7 @@ export class DiscordCards {
                     continue;
                 }
                 card.body = this.body(card, g);
+                card.line = this.pushText ? pushLine(g, n => this.name(n)) : "";
                 if (!pick || pick.mid)
                     pick = card;
                 continue;
@@ -915,9 +960,13 @@ export class DiscordCards {
     async send(card, lane) {
         const t = this.games;
         const key = card.body.key;
-        const json = { flags: IS_COMPONENTS_V2, allowed_mentions: { parse: [] },
-                       components: JSON.parse(key.split(UPDATED).join(stamp(Date.now()))) };
         const first = !card.mid;
+        // A first post as a line (pushLine), and the edit that makes it the
+        // card: Discord wants the line's text set to null in that edit.
+        const asLine = first && !!card.line;
+        const json = asLine ? { content: card.line, allowed_mentions: { parse: [] } }
+            : { flags: IS_COMPONENTS_V2, allowed_mentions: { parse: [] },
+                components: JSON.parse(key.split(UPDATED).join(stamp(Date.now()))), ...(card.plain ? { content: null } : {}) };
         card.posting = true;
         lane.busy = true;
         lane.sent.push(Date.now());
@@ -925,7 +974,7 @@ export class DiscordCards {
         try {
             if (first) {
                 if (t.hook)
-                    res = await this.call(lane, "POST", `${t.hook}?wait=true&with_components=true`, { ...json, username: NAME, avatar_url: this.site + AVATAR_PATH });
+                    res = await this.call(lane, "POST", `${t.hook}?wait=true${asLine ? "" : "&with_components=true"}`, { ...json, username: NAME, avatar_url: this.site + AVATAR_PATH });
                 else
                     res = await this.call(lane, "POST", `${API}/channels/${t.channel}/messages`,
                                           { ...json, nonce: `jkz${this.tag}${card.room}-${card.first % 100000}`, enforce_nonce: true }, t.bot);
@@ -942,14 +991,20 @@ export class DiscordCards {
                 const mid = String(res.data && res.data.id || "");
                 if (ID_RE.test(mid)) {
                     card.mid = mid;
-                    console.log(`discord: room ${card.room}: card ${mid} posted`);
+                    card.plain = asLine;
+                    console.log(`discord: room ${card.room}: card ${mid} posted${asLine ? " as a line" : ""}`);
                     this.save(card);
                 } else {
                     card.gone = true;
                     console.log(`discord: room ${card.room}: posted, but no message ID came back`);
                 }
             }
-            card.sent = shown(key);
+            if (!first && card.plain) {
+                card.plain = false;
+                console.log(`discord: room ${card.room}: card ${card.mid} is a card now`);
+            }
+            // A line isn't the card: the card goes out as the next edit.
+            card.sent = card.plain ? "" : shown(key);
             card.sentAt = Date.now();
             if (card.mid)
                 this.save(card);
@@ -967,6 +1022,12 @@ export class DiscordCards {
             card.sentAt = Date.now();
         } else {
             // Deleted (404), refused (400, 403), or given up: left as it is.
+            // A line Discord won't make a card stays a line, and the next
+            // games' cards are posted as cards at once.
+            if (card.plain && res.status === 400 && this.pushText) {
+                this.pushText = false;
+                console.log(`discord: room ${card.room}: Discord won't make a line a card; cards are posted as cards from now`);
+            }
             card.gone = true;
             if (card.mid)
                 this.save(card);
