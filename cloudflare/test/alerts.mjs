@@ -436,7 +436,8 @@ await check("a game's first alert: 30 s after a person, with 2 or more people un
     assert.equal(first.msg.t, "Raven is hosting Nar Shaddaa Loading Terminal");
     assert.equal(first.msg.b, "Jedi Knight · waiting for players, 1/8");
     assert.equal(first.msg.g, `game-${H.room}`);
-    assert.equal(first.msg.u, `/#watch-${H.room}`);
+    assert.equal(first.msg.u, `/#watch-${H.room}`, "tapping it: the live scores");
+    assert.equal(first.msg.w, `/#watch-${H.room}-game`, "its Watch: into the game");
     assert.equal(first.msg.i, "/rooms/nar-shaddaa.df7543fa.webp", "the card's picture, on the site the alert came from");
     assert.equal(first.headers.Urgency, "high");
     assert.equal(first.headers.TTL, "900");
@@ -529,6 +530,7 @@ await check("Android gets the same notification changed quietly as it goes, then
     assert.match(over.msg.b, /^2 to 1 · [0-9]+ min · Jedi Knight\nRaven 2 · Kell 1 · Mara 0$/);
     assert.equal(over.msg.m, "/match/77");
     assert.equal(over.msg.u, "/match/77", "a tap opens the match's page");
+    assert.equal(over.msg.w, undefined, "no Watch once it's over");
     assert.equal(pushes.to(apple).length, 1, "an iPhone: the first only");
     // Its room closes: it already says who won.
     for (const g of [...all].reverse())
@@ -703,8 +705,14 @@ await check("the service worker shows each push, opens the game, mutes, and rene
         await run("push", { data: { json: () => { throw new Error("not json"); }, text: () => "hello" } });
         assert.equal(shown.at(-1)[1].body, "hello", "every push shows something");
         const note = data => ({ data, close() { this.closed = true; } });
-        await run("notificationclick", { action: "", notification: note({ u: "/#watch-4" }) });
-        assert.equal(opened.at(-1), "https://jediknight.zone/#watch-4");
+        await run("notificationclick", { action: "", notification: note({ u: "/#watch-4", w: "/#watch-4-game" }) });
+        assert.equal(opened.at(-1), "https://jediknight.zone/#watch-4", "tapping it: the live scores");
+        await run("notificationclick", { action: "watch", notification: note({ u: "/#watch-4", w: "/#watch-4-game" }) });
+        assert.equal(opened.at(-1), "https://jediknight.zone/#watch-4-game", "Watch: into the game");
+        await run("notificationclick", { action: "watch", notification: note({ u: "/#watch-4" }) });
+        assert.equal(opened.at(-1), "https://jediknight.zone/#watch-4", "an older alert's Watch: the live scores");
+        await run("notificationclick", { action: "watch", notification: note({ u: "/", w: "https://evil.example/x" }) });
+        assert.equal(opened.at(-1), "https://jediknight.zone/", "only the site's own pages");
         await run("notificationclick", { action: "watch", notification: note({ u: "https://evil.example/x" }) });
         assert.equal(opened.at(-1), "https://jediknight.zone/", "only the site's own pages");
         await run("notificationclick", { action: "match", notification: note({ u: "/", m: "/match/7" }) });

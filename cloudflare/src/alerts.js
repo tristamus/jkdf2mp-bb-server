@@ -404,13 +404,17 @@ export class GameAlerts {
 
     payload(st, g, kind, now) {
         const { t, b } = alertText(g || st.g, kind, n => this.name(n), now);
-        const out = { k: kind, t, b, g: `game-${st.room}`, u: `/#watch-${st.room}`, ts: now };
+        // u: tapping the alert, the live scores (the viewing page); w: its
+        // Watch button, into the game watching (Antonio, 2026-12-09).
+        const out = { k: kind, t, b, g: `game-${st.room}`, u: `/#watch-${st.room}`, w: `/#watch-${st.room}-game`, ts: now };
         if (st.pic)
             out.i = st.pic;
         if (st.match && (kind === "over" || kind === "end"))
             out.m = `/match/${st.match}`;
-        if (kind === "end" || kind === "over")
+        if (kind === "end" || kind === "over") {
             out.u = out.m || "/";
+            delete out.w;
+        }
         return out;
     }
 

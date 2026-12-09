@@ -7,8 +7,10 @@
 //   { k: "start" | "live" | "over" | "end" | "test",
 //     t: title, b: text (lines), g: tag (one notification per game: a
 //     later push with its tag takes its place), u: the address a tap opens
-//     (/#watch-<room>), i: a picture (Android shows it), m: the match's
-//     page (a "Match page" button), ts: when }
+//     (/#watch-<room>, the live scores), w: the address its Watch button
+//     opens (/#watch-<room>-game, into the game watching), i: a picture
+//     (Android shows it), m: the match's page (a "Match page" button),
+//     ts: when }
 // A start (and a test) makes a sound; the rest change the game's
 // notification quietly (Android; an iPhone only ever gets the start).
 //
@@ -28,7 +30,7 @@ const SW_BODY = String.raw`
             renotify: loud,
             silent: !loud,
             timestamp: Number(d.ts) || Date.now(),
-            data: { u: String(d.u || "/"), m: String(d.m || "") },
+            data: { u: String(d.u || "/"), w: String(d.w || ""), m: String(d.m || "") },
         };
         if (d.i)
             opts.image = String(d.i);
@@ -68,7 +70,7 @@ const SW_BODY = String.raw`
             return;
         }
         // Always a new window: a tab already open may be in a game.
-        const to = e.action === "match" && d.m ? d.m : d.u || "/";
+        const to = e.action === "match" && d.m ? d.m : e.action === "watch" && d.w ? d.w : d.u || "/";
         let url;
         try {
             url = new URL(to, ORIGIN);
