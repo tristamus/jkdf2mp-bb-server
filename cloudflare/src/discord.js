@@ -203,7 +203,7 @@ function roomKey(g) {
     return isDemo(g) ? "bespin-demo" : g.game === "mots" ? "sith-asteroid" : "nar-shaddaa";
 }
 
-function gameName(game) {
+export function gameName(game) {
     return game === "mots" ? "Mysteries of the Sith" : "Jedi Knight";
 }
 
@@ -327,7 +327,7 @@ function episodeText(g) {
 }
 
 // The Info's Mode row.
-function modeText(g, v) {
+export function modeText(g, v) {
     if (v && v.nocount === "coop")
         return "Co-op";
     const mode = v ? v.mode : 0;

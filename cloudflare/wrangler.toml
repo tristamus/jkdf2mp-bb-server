@@ -163,6 +163,8 @@ LADDER_BOTS_REDO = "3"
 # phones' notifications have words (src/discord.js, pushLine); "0" posts the
 # card at once.
 # DISCORD_PUSH_TEXT = "0"
+# Game alerts (src/alerts.js, README.md "Game alerts"): off until the
+# ALERTS_VAPID secret holds the site's key pair ("<public> <private>").
 # The old match record's Discord post (the DISCORD_WEBHOOK secret) is for matches
 # of this many players or more, and links to the match's page here; without
 # MATCH_LINKS, at SITE.

@@ -114,6 +114,7 @@ import { imperialFeedRoute } from "./imperial-feed.js";
 import { engineFile } from "./engine.js";
 import { Ladder } from "./ladder.js";
 import { DiscordCards, avatarRoute } from "./discord.js";
+import { GameAlerts, alertsFiles } from "./alerts.js";
 import { Chat, linkish } from "./chat.js";
 import { addressKey } from "./address.js";
 import { ladderRoute } from "./ladder-pages.js";
@@ -272,6 +273,13 @@ export default {
         const to = movedTo(url, env.SITE, env.MOVED_FROM);
         if (to)
             return Response.redirect(to, movedStatus(env.MOVED_STATUS));
+        // Game alerts (src/alerts.js): the service worker, app manifest and
+        // icons, and the subscriptions, which the lobby keeps.
+        const files = alertsFiles(request, url);
+        if (files)
+            return files;
+        if (url.pathname.startsWith("/alerts/"))
+            return env.LOBBY.get(env.LOBBY.idFromName("lobby")).fetch(request);
         // The match record's pages and a player's key (/match/<id>,
         // /matches, /ladder/key): null for any other path.
         const ladder = await ladderRoute(request, env, url);
@@ -642,6 +650,9 @@ export class Lobby extends DurableObject {
         // JK Zone Bot's cards and posts in Discord (src/discord.js), on with
         // a bot token or webhook for a channel.
         this.discord = new DiscordCards(this);
+        // Game alerts: the site's own notifications (src/alerts.js), on with
+        // the ALERTS_VAPID secret.
+        this.alerts = new GameAlerts(this);
         // Names the lists leave out, as web addresses (shownName).
         this.linkNames = new Map();
         // Imperial relay servers' feeds (imperialFeed), by their sid:
@@ -757,6 +768,7 @@ export class Lobby extends DurableObject {
         await this.ladder.restore();
         await this.chat.restore();
         await this.discord.restore();
+        await this.alerts.restore();
     }
 
     newRoom(id, entry, seats, pw) {
@@ -772,6 +784,10 @@ export class Lobby extends DurableObject {
     }
 
     async fetch(request) {
+        const url = new URL(request.url);
+        // Game alerts' subscriptions (src/alerts.js).
+        if (url.pathname.startsWith("/alerts/"))
+            return this.alerts.route(request, url);
         const pair = new WebSocketPair();
         const [client, server] = Object.values(pair);
         this.ctx.acceptWebSocket(server);
@@ -840,6 +856,7 @@ export class Lobby extends DurableObject {
             this.sweepLater(this.nextExpiry());
         // JK Zone Bot's posts that were waiting for a time (src/discord.js).
         this.discord.alarm();
+        this.alerts.alarm();
     }
 
     // Looks for quiet connections and held seats that ran out at the time
@@ -1559,6 +1576,7 @@ export class Lobby extends DurableObject {
         this.feeds();
         this.watchersTell();
         this.discord.changed();
+        this.alerts.changed();
         if (this.statusMinMs) {
             if (this.statusTimer)
                 return;
@@ -2144,6 +2162,7 @@ export class Lobby extends DurableObject {
         const host = room.seats.get(1);
         this.ladder.roomEnded(room, host && host.until && host.lost ? host.lost : 0);
         this.discord.roomEnded(room.id);
+        this.alerts.roomEnded(room.id);
         this.ctx.storage.delete(["room:" + room.id, "seats:" + room.id, "pw:" + room.id, "spect:" + room.id, "feed:" + room.id]);
         for (const peer of room.peers.values()) {
             this.setConn(peer, 0, 0);
