@@ -835,6 +835,14 @@ closes, the card folds to one grey line (the winner, how long it ran) and gets a
 once the match is saved. A room that gets a password folds to a line that says so. A card someone
 deleted in Discord is left alone, and a 401 or 403 turns its channel off until the lobby restarts.
 
+A card's first post is one plain line (the level, game, rules, players, "Watch from your phone"),
+and the first edit, 5 s later, makes that same message the card. Discord's phone notifications show
+a message's text, and a card (components v2) has none, so without the line a card's push came
+through blank (Antonio's phone, 2026-12-09; discord-api-docs #7854, Discord's fix has no date).
+Discord lets an edit make a message a card, never the other way, so it's still one message for one
+game. If Discord ever refuses that edit, the line stays and the next games' cards are posted as
+cards. `DISCORD_PUSH_TEXT = "0"` posts the card at once.
+
 A match that counts (standings: not with a password, a bot or on a co-op level) is posted once
 it's saved, as one line (the winner, level, game, players, length) and its page's address, which
 Discord shows with the page's preview. The preview's picture is the match's final score screen,

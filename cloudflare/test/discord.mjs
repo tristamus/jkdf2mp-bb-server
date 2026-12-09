@@ -26,7 +26,7 @@ export async function resolve(specifier, context, next) {
 }`));
 const { FakeStorage, FakeCtx } = await import("./cfstub.mjs");
 const { Lobby } = await import("../src/lobby.js");
-const { gameCard, endedCard, levelIndex, findLevel, md, resultPost, target, avatarRoute, UPDATED } = await import("../src/discord.js");
+const { gameCard, endedCard, levelIndex, findLevel, md, resultPost, target, avatarRoute, pushLine, UPDATED } = await import("../src/discord.js");
 
 const logged = [];
 const realLog = console.log;
@@ -181,6 +181,9 @@ function newEnv(more = {}) {
         LADDER: new FakeD1(), SITE: "", MOVED_FROM: "", MATCH_LINKS: "https://beta.example.test",
         DISCORD_BOT_TOKEN: "test-token", DISCORD_GAMES_CHANNEL: "1554660174776500224", DISCORD_RESULTS_CHANNEL: "1037451039672111137",
         ASSETS: { fetch: async () => ({ ok: true, text: async () => PAGE }) },
+        // The checks of the card itself post it at once; the line first
+        // (pushLine) has its own checks, with DISCORD_PUSH_TEXT: "".
+        DISCORD_PUSH_TEXT: "0",
         ...more,
     };
 }
@@ -774,6 +777,101 @@ await check("a card has every row of the room window's Info: K and D lined up, r
     assert.match(t, /^⏱️ \*\*Started <t:1796695000:R>\*\* · no time limit$/m);
     assert.match(t, /Episode: Jedi Training · /);
     assert.doesNotMatch(t, /Playlist/);
+});
+
+// A card's first post as a line, for phones' notifications (pushLine).
+const LINE = { DISCORD_PUSH_TEXT: "" };
+
+await check("a card is first posted as a line for phones' notifications, then made the card 5 s later: one message", async () => {
+    const w = await new World(newEnv(LINE)).start();
+    const { all } = await room(w, ["Raven", "Mara", "Kell"]);
+    await w.turn(31 * SEC);
+    const [p] = discord.posts();
+    assert.equal(discord.posts().length, 1);
+    assert.equal(p.body.content, "🟢 LIVE · Nar Shaddaa Loading Terminal · Jedi Knight · Free-for-all, first to 25 · 3/8 playing: Raven, Mara, Kell · Watch from your phone");
+    assert.equal(p.body.flags, undefined, "a plain message, so the push shows its text");
+    assert.equal(p.body.components, undefined);
+    assert.deepEqual(p.body.allowed_mentions, { parse: [] });
+    assert.ok(p.body.enforce_nonce && p.body.nonce, "a bot's line has a nonce too");
+    assert.ok(logged.some(l => /^discord: room [0-9]+: card [0-9]+ posted as a line$/.test(l)));
+    await w.turn(3 * SEC);
+    assert.equal(discord.edits().length, 0, "not within 5 s of the post");
+    await w.turn(3 * SEC);
+    const [e] = discord.edits();
+    assert.equal(discord.edits().length, 1);
+    assert.equal(e.body.flags, 1 << 15, "the edit makes it a card");
+    assert.equal(e.body.content, null, "and takes its line away, as Discord wants");
+    fitsDiscord({ ...e.body, content: undefined });
+    assert.match(textOf(e.body), /^-# 🟢 \*\*LIVE\*\* · Jedi Knight · Nar Shaddaa$/m);
+    const id = [...discord.messages.keys()][0];
+    assert.ok(e.url.endsWith("/" + id));
+    assert.equal(discord.messages.get(id).content, null);
+    assert.ok(logged.some(l => /^discord: room [0-9]+: card [0-9]+ is a card now$/.test(l)));
+    await w.turn(30 * SEC);
+    assert.equal(discord.edits().length, 1, "nothing more to show");
+    await killAll(all, 2, 1);
+    await w.turn(6 * SEC);
+    assert.equal(discord.edits().length, 2);
+    assert.ok(!("content" in discord.edits()[1].body), "later edits are the card alone");
+    assert.equal(discord.posts().length, 1, "one message, ever");
+});
+
+await check("a line says who's hosting a game that waits; names in it can't mention, link or format", async () => {
+    const w = await new World(newEnv(LINE)).start();
+    await w.host("Kell", { pk: KEYS[2] });
+    await w.turn(0);
+    await w.turn(31 * SEC);
+    assert.equal(discord.posts()[0].body.content,
+                 "🟡 Kell is hosting Nar Shaddaa Loading Terminal · Jedi Knight · waiting for players, 1/8 · Join from a computer");
+    const name = n => /www\./.test(n) ? "Anonymous" : n;
+    const g = { id: 3, game: "mots", map: "mdm04_palace.jkl", episode: "JKM_MP.GOO", mod: "<@&123> `x`", players: 6, max: 0, spect: 0,
+                names: ["<@123>", "www.evil.example", "||Mara||", "Kell", "Ree", "Jan"],
+                live: { mode: 0x1 | 0x10, sl: 50, tl: 15, at: 0, sb: [] } };
+    const line = pushLine(g, name);
+    assert.equal(line, "🟢 LIVE · Hutt Palace · Mysteries of the Sith · @&123 x · Teams, first team to 50 · 6 playing: @123, Anonymous, Mara and 3 more");
+    assert.doesNotMatch(line, /[<>`|]|www/);
+    assert.equal(pushLine({ ...g, live: { ...g.live, over: 1 } }, name), "🏁 Level over on Hutt Palace · Mysteries of the Sith · @&123 x · 6 here");
+    const demo = pushLine({ id: 1, game: "jk1", map: "m4.jkl", episode: "JK1MPDEM.GOB", demo: 1, players: 2, max: 4, spect: 1, names: ["A", "B"] }, n => n);
+    assert.match(demo, /^🟢 LIVE · Bespin Mining Station · Jedi Knight · /);
+    const long = pushLine({ ...g, title: "L".repeat(400) }, name);
+    assert.ok(long.length <= 300 && long.endsWith("…"), "cut to 300 characters");
+});
+
+await check("a webhook's line goes without components, the card with them; a restart between still makes it the card", async () => {
+    const hook = "https://discord.com/api/webhooks/123456789012345678/" + "x".repeat(68);
+    const storage = new FakeStorage();
+    const env = newEnv({ ...LINE, DISCORD_GAMES_WEBHOOK: hook });
+    const w = await new World(env, storage).start();
+    await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    const [p] = discord.posts();
+    assert.equal(p.url, hook + "?wait=true");
+    assert.equal(p.body.username, "JK Zone Bot");
+    assert.match(p.body.content, /^🟢 LIVE · /);
+    const w2 = await new World(env, storage).start(w.ctx.sockets);
+    await w2.turn(6 * SEC);
+    const [e] = discord.edits();
+    assert.equal(e.url, `${hook}/messages/${[...discord.messages.keys()][0]}?with_components=true`);
+    assert.equal(e.body.flags, 1 << 15);
+    assert.equal(e.body.content, null, "the lobby kept that it was a line");
+    assert.equal(discord.posts().length, 1);
+});
+
+await check("a line Discord won't make a card stays one message, and the next games' cards are posted as cards", async () => {
+    const w = await new World(newEnv(LINE)).start();
+    await room(w, ["Raven", "Mara"]);
+    await w.turn(31 * SEC);
+    discord.answers.push([400, { code: 50035, message: "Invalid Form Body" }]);
+    await w.turn(6 * SEC);
+    assert.equal(discord.edits().length, 1);
+    assert.ok(logged.some(l => /won't make a line a card; cards are posted as cards from now$/.test(l)));
+    await w.turn(30 * SEC);
+    assert.equal(discord.edits().length, 1, "left as it is");
+    await room(w, ["Kell", "Ree"]);
+    await w.turn(31 * SEC);
+    const posts = discord.posts();
+    assert.equal(posts.length, 2, "one message for each game");
+    assert.equal(posts[1].body.flags, 1 << 15, "the next game's card is a card at once");
 });
 
 console.log(`\n${failed ? `${failed} failed, ` : ""}${passed} passed`);
