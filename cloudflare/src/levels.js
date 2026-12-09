@@ -155,7 +155,9 @@
 // LEVELS_MAX_GB stops copying zips and pictures once the
 // bucket holds that much (no such cap when it isn't set, since 2026-11-17,
 // when Antonio lifted the 6 GB that kept it inside R2's free 10 GB a month,
-// for about 6 cents a month more); LEVELS_PACE_MS and
+// for about 6 cents a month more); LEVELS_DF2_REREAD, set to a value it
+// hasn't had (a date, say), has jkdf2.net's folders read again at once
+// rather than at their daily time; LEVELS_PACE_MS and
 // LEVELS_SOURCE are for tests (a local stand-in for Massassi), and so is
 // LEVELS_MEM_ZIP (the size from which a zip is read from the bucket in parts).
 
@@ -573,6 +575,15 @@ export class LevelJob extends DurableObject {
         if (this.kv("df2_packed") !== "1") {
             this.sql.exec("DELETE FROM kv WHERE k LIKE 'list_at:df2%'");
             this.kv("df2_packed", 1);
+        }
+        // Each time LEVELS_DF2_REREAD is given a new value (a date, say): its
+        // folders read again now, not in up to a day, for a file uploaded
+        // after that day's read (Antonio, 2026-12-08, for PermaConcRifle:
+        // "Pull it in now"). The same value again does nothing.
+        const reread = this.env.LEVELS_DF2_REREAD;
+        if (reread && this.kv("df2_reread") !== String(reread)) {
+            this.sql.exec("DELETE FROM kv WHERE k LIKE 'list_at:df2%'");
+            this.kv("df2_reread", reread);
         }
     }
 

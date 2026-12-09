@@ -2014,6 +2014,41 @@ await check("jkdf2.net mods: one of loose files, named by its zip and found by i
     assert.deepEqual([s2.t, s2.a, s2.f], ["Shiny Sabers", "A. Person", ["force_saber"]]);
 });
 
+await check("jkdf2.net mods: a loose GOB uploaded after its folder's read comes in at once when LEVELS_DF2_REREAD changes", async () => {
+    // As PermaConcRifle.gob (jkmod/weapons, 2026-12-08): cogs and items.dat only.
+    const PCR = makeGob([{ name: "cog\\kyle.cog", data: "# Permanent Concussion Rifle\n" },
+                         { name: "cog\\pow_bryar.cog", data: "# pow\n" }, { name: "misc\\items.dat", data: "# items\n" }]);
+    let weapons = [];
+    const seen = fakeDf2Mods({
+        [DF2_DIR("jkmod")]: () => new Response(df2ModFolder("jkmod", [], ["weapons"])),
+        [DF2_DIR("jkmod/weapons")]: () => new Response(df2Folder("jkmod/weapons", weapons)),
+        [DF2_FILE("jkmod/weapons", "PermaConcRifle.gob")]: () => new Response(PCR),
+    });
+    const { job, env } = newJob({ LEVELS_DF2: "1", LEVELS_DF2_REREAD: "2026-12-07" });
+    await runUntilIdle(job, 150);
+    assert.ok(seen.includes(DF2_DIR("jkmod/weapons")));
+    assert.equal(job.kv("df2_reread"), "2026-12-07");
+    // Uploaded after that read: not seen again until the next day's ...
+    weapons = [{ name: "PermaConcRifle.gob", size: kb(PCR), date: "2026-12-08 06:14:48" }];
+    seen.length = 0;
+    await runUntilIdle(new LevelJob(job.ctx, env), 20);
+    assert.deepEqual(seen.filter(p => p.startsWith("df2:")), []);
+    // ... unless the variable has a new value: every folder read again, at once, and the GOB taken.
+    env.LEVELS_DF2_REREAD = "2026-12-08";
+    const again = new LevelJob(job.ctx, env);
+    await runUntilIdle(again, 80);
+    assert.ok(seen.includes(DF2_DIR("jkmod/weapons")) && seen.includes(DF2_DIR("jkmp")) && seen.includes(DF2_DIR("motsmod")));
+    assert.ok(seen.includes(DF2_FILE("jkmod/weapons", "PermaConcRifle.gob")));
+    const m = idxOf(env, "index/jk1-mods-all.json").mods.find(x => x.z === "PermaConcRifle.gob");
+    assert.ok(m, "in the mods' index");
+    assert.deepEqual([m.k, m.o], ["gameplay", "jkdf2.net"]);
+    assert.deepEqual(idxOf(env, `detail/${m.id}.json`).mod.plan.files, [["PermaConcRifle.gob", "PermaConcRifle.gob"]]);
+    // The same value again: nothing read.
+    seen.length = 0;
+    await runUntilIdle(new LevelJob(job.ctx, env), 20);
+    assert.deepEqual(seen.filter(p => p.startsWith("df2:")), []);
+});
+
 await check("mods: Massassi's with nothing for the game before are read again, once, for files loose in their zip", async () => {
     const LOOSE = makeZip([{ name: "flame.cog", data: "# flame" }, { name: "readme.txt", data: "Put flame.cog in your cog folder." }]);
     fakeMods({ "/media/levels/files/jkmod/blackyellow.zip": () => new Response(LOOSE) });
