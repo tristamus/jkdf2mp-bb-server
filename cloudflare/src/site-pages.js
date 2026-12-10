@@ -113,8 +113,8 @@ the way to play.</p>
         title: "Mysteries of the Sith Multiplayer Online in Your Browser | jediknight.zone",
         heading: "Mysteries of the Sith multiplayer",
         og: "Play Mysteries of the Sith multiplayer online, right in your browser",
-        description: "Play Jedi Knight: Mysteries of the Sith online in your browser: Sith game rooms, nearly 400 levels " +
-                     "and 96 mods, live matches to watch, no port forwarding.",
+        description: "Play Jedi Knight: Mysteries of the Sith online in your browser: Sith game rooms, saber duels, nearly " +
+                     "400 levels and 96 mods, no port forwarding.",
         body: `
 <p class="lead">Mysteries of the Sith, the 1998 expansion to Jedi Knight: Dark Forces II, runs right in your browser
 here, with its own game rooms. Bring your copy of the game: nothing else to install, and no port forwarding.</p>
@@ -134,6 +134,10 @@ browser keeps the files the game needs, about 500 MB, so you only do this once.<
 <ul>
 <li><b>Nearly 400 Mysteries of the Sith levels and 96 mods</b> from Massassi and jkdf2.net, to browse and play from
 inside the game. Join a game with a level or mod you don't have and it downloads as you join.</li>
+<li><b>Saber duels</b> on the game's own Sith Lightsaber Training levels (Tatooine Homestead, Cloud City Gantry,
+Imperial Throne Room and Tibanna Mining Outpost), where everyone fights with lightsabers only. Host one from the Host
+screen, or put them in a playlist with deathmatch and Kill the Fool levels: the game turns saber only on and off level
+by level.</li>
 <li><b>Your own mods</b> in the game folder: players who join you get them.</li>
 <li><b>The MotS Remastered fan pack</b>: if its <code>JKMRemasteredAssets.goo</code> is in your <code>Mods</code>
 folder, it loads for you. Players in a game need the same version of the pack as the host.</li>
