@@ -118,6 +118,7 @@ import { GameAlerts, alertsFiles } from "./alerts.js";
 import { Chat, linkish } from "./chat.js";
 import { addressKey } from "./address.js";
 import { ladderRoute } from "./ladder-pages.js";
+import { siteRoute, keptOutOfSearch } from "./site-pages.js";
 import { levelsRoute, kickLevels } from "./levels.js";
 // The Level Library's job (src/levels.js), a Durable Object of its own.
 export { LevelJob } from "./levels.js";
@@ -240,7 +241,19 @@ const MAX_FEED_PAGES = 1000;
 // crypto.subtle won't take.
 const NO_KEY = new Uint8Array(64);
 
+// Beta (NOINDEX = "1" in wrangler.toml) is a copy of the live site, so every
+// answer it gives says noindex: search engines keep only jediknight.zone.
 export default {
+    async fetch(request, env, ctx) {
+        const res = await worker.fetch(request, env, ctx);
+        return env.NOINDEX === "1" ? keptOutOfSearch(res) : res;
+    },
+    scheduled(controller, env, ctx) {
+        return worker.scheduled(controller, env, ctx);
+    },
+};
+
+const worker = {
     async fetch(request, env, ctx) {
         const url = new URL(request.url);
         if (url.pathname === "/relay") {
@@ -280,6 +293,12 @@ export default {
             return files;
         if (url.pathname.startsWith("/alerts/"))
             return env.LOBBY.get(env.LOBBY.idFromName("lobby")).fetch(request);
+        // The site's own pages for search engines and new players
+        // (src/site-pages.js): robots.txt, sitemap.xml, /play-online, /mots,
+        // /demo and /about. Null for any other path.
+        const site = siteRoute(request, env, url);
+        if (site)
+            return site;
         // The match record's pages and a player's key (/match/<id>,
         // /matches, /ladder/key): null for any other path.
         const ladder = await ladderRoute(request, env, url);

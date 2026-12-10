@@ -1920,13 +1920,17 @@ const SCRIPT = `
 `;
 
 // A whole page: the landing page's top, and a window with a title bar and the
-// body given. Not kept by search engines: the names in it are players'.
-function page(status, title, windowTitle, body, opts = {}) {
+// body given. Not kept by search engines: the names in it are players'. The
+// site's own pages (src/site-pages.js) use it too, with opts.index, which lets
+// search engines keep them and names their address (opts.canonical); and
+// opts.brandSub, opts.bannerSmall, opts.nav (the gold bar's links), opts.style
+// (more CSS) and opts.siteName for their own top.
+export function page(status, title, windowTitle, body, opts = {}) {
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
     const og = opts.ogTitle ? `
 <meta name="description" content="${esc(opts.description || "")}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="jediknight.zone Game Rooms">
+<meta property="og:site_name" content="${esc(opts.siteName || "jediknight.zone Game Rooms")}">
 <meta property="og:title" content="${esc(opts.ogTitle)}">
 <meta property="og:description" content="${esc(opts.description || "")}">
 <meta name="theme-color" content="#ffcc66">${opts.image ? `
@@ -1938,10 +1942,10 @@ function page(status, title, windowTitle, body, opts = {}) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
-<meta name="robots" content="noindex, nofollow">${og}
+${opts.index ? `<link rel="canonical" href="${esc(opts.canonical)}">` : `<meta name="robots" content="noindex, nofollow">`}${og}
 <link rel="icon" href="${ICON}">
 <script nonce="${nonce}">${SCRIPT}</script>
-<style nonce="${nonce}">${STYLE}</style>
+<style nonce="${nonce}">${STYLE}${opts.style || ""}</style>
 </head>
 <body>
 <div class="zone-page">
@@ -1959,19 +1963,19 @@ function page(status, title, windowTitle, body, opts = {}) {
   <header class="masthead">
     <div class="brand">
       <a href="/"><div class="brand-mark">jediknight<span>.zone</span></div></a>
-      <div class="brand-sub">Match Record</div>
+      <div class="brand-sub">${esc(opts.brandSub || "Match Record")}</div>
     </div>
     <div class="banner">
-      <p>Jedi Knight multiplayer, right in your browser.
-        <small>Matches played in the game rooms are recorded here.</small></p>
+      <p>Jedi Knight and Mysteries of the Sith multiplayer, right in your browser.
+        <small>${esc(opts.bannerSmall || "Matches played in the game rooms are recorded here.")}</small></p>
       <a class="play" href="/">Play JKDF2</a>
     </div>
   </header>
-  <nav class="goldnav" aria-label="Sections">
+  <nav class="goldnav" aria-label="Sections">${opts.nav || `
     <a href="/#rooms">Game Rooms</a>
     <a href="/matches">Latest Matches</a>
     <a href="/players">Jedi Knight Standings</a>
-    <a href="/players?game=mots">Mysteries of the Sith Standings</a>
+    <a href="/players?game=mots">Mysteries of the Sith Standings</a>`}
   </nav>
   <main>
     <div class="window">
@@ -1984,18 +1988,17 @@ function page(status, title, windowTitle, body, opts = {}) {
 </body>
 </html>
 `;
-    return new Response(html, {
-        status,
-        headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            // A match's page marks its viewer's row, so it's theirs alone.
-            "Cache-Control": opts.noStore ? "no-store" : "private, max-age=30",
-            "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
-                                       `connect-src 'self'; img-src ${opts.images ? "'self' " : ""}data:; base-uri 'none'; form-action 'none'; ` +
-                                       "frame-ancestors 'none'",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "same-origin",
-            "X-Robots-Tag": "noindex",
-        },
-    });
+    const headers = {
+        "Content-Type": "text/html; charset=utf-8",
+        // A match's page marks its viewer's row, so it's theirs alone.
+        "Cache-Control": opts.cache || (opts.noStore ? "no-store" : "private, max-age=30"),
+        "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
+                                   `connect-src 'self'; img-src ${opts.images ? "'self' " : ""}data:; base-uri 'none'; form-action 'none'; ` +
+                                   "frame-ancestors 'none'",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin",
+    };
+    if (!opts.index)
+        headers["X-Robots-Tag"] = "noindex";
+    return new Response(html, { status, headers });
 }
