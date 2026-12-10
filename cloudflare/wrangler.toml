@@ -242,6 +242,9 @@ crons = ["*/10 * * * *"]
 
 [env.beta.vars]
 STUN = "stun:stun.cloudflare.com:3478"
+# Beta is a copy of the live site: every answer says noindex (X-Robots-Tag),
+# and robots.txt names no sitemap, so search engines keep only jediknight.zone.
+NOINDEX = "1"
 # Nothing moves: every page load is served where it is.
 SITE = ""
 MOVED_FROM = ""
